@@ -1,0 +1,150 @@
+# cnwriter configuration. Secrets never go here: they come from environment variables
+# (local .env file, or GitHub Actions secrets). Every value below can be changed without code edits.
+
+# ZERO-SPEND RULE (user, 2026-11-25): no card on any service, no paid tier, no paid search. Every
+# provider below is a free tier that needs no card, or organiser-granted credits. All cash caps in
+# `budget` are 0.00, so a provider with a cash price is refused before its first request.
+#
+# LLM: an ordered fallback CHAIN of OpenAI-compatible endpoints. On a 429, an exhausted free quota or a
+# server error the next one is tried. Every model in the bonus chain is open-weight with <=50B TOTAL
+# parameters, so falling back never breaks bonus eligibility. Override with --profile or CNW_PROFILE.
+active_chain: free_bonus
+
+chains:
+  free_bonus: [gemini_gemma31, gemini_gemma26, openrouter_free_gemma31, groq_qwen27]
+  # Only if the organisers' Grok credits work WITHOUT a card on console.x.ai (pre-12 Dec test mode only).
+  test_grok_credits: [xai_grok, gemini_gemma31, gemini_gemma26]
+
+profiles:
+  gemini_gemma31:               # Google AI Studio free tier (no card; prompts may be used by Google)
+    base_url: https://generativelanguage.googleapis.com/v1beta/openai
+    api_key_env: GEMINI_API_KEY
+    billing: free
+    models: {triage: gemma-4-31b-it, draft: gemma-4-31b-it, verify: gemma-4-31b-it}
+    vision: true
+    image_mode: data_url        # send photos inline (base64), fetched from pbs.twimg.com at ?name=small
+    json_mode: none             # JSON parsed from text; Gemma on the Gemini API may not support JSON mode
+    system_role: true
+    # Not published; forum reports for Gemma 4 free tier: ~30 RPM, ~14-16K input TPM, 1,500 or 14,400 RPD.
+    limits: {rpm: 25, tpm: 13000, rpd: 1400, max_wait_s: 150}
+  gemini_gemma26:               # same API, separate per-model quota; 25.2B total / 3.8B active MoE
+    base_url: https://generativelanguage.googleapis.com/v1beta/openai
+    api_key_env: GEMINI_API_KEY
+    billing: free
+    models: {triage: gemma-4-26b-a4b-it, draft: gemma-4-26b-a4b-it, verify: gemma-4-26b-a4b-it}
+    vision: true
+    image_mode: data_url
+    json_mode: none
+    system_role: true
+    limits: {rpm: 25, tpm: 13000, rpd: 1400, max_wait_s: 150}
+  openrouter_free_gemma31:      # OpenRouter ":free" variant: 20 RPM, 50 requests/day with $0 purchased
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    billing: free
+    models: {triage: "google/gemma-4-31b-it:free", draft: "google/gemma-4-31b-it:free", verify: "google/gemma-4-31b-it:free"}
+    vision: true
+    json_mode: json_object
+    limits: {rpm: 15, rpd: 45, max_wait_s: 90}
+  groq_qwen27:                  # Groq free plan (no card): Qwen3.8-27B dense, 30 RPM, 1K RPD, 8K TPM, 200K TPD
+    base_url: https://api.groq.com/openai/v1
+    api_key_env: GROQ_API_KEY
+    billing: free
+    models: {triage: qwen/qwen3.8-27b, draft: qwen/qwen3.8-27b, verify: qwen/qwen3.8-27b}
+    vision: false
+    json_mode: json_object
+    limits: {rpm: 25, tpm: 7000, rpd: 900, tpd: 180000, max_wait_s: 90}
+  xai_grok:                     # organiser Grok credits (NOT cash); capped by budget.*_llm_credits_usd
+    base_url: https://api.x.ai/v1
+    api_key_env: XAI_API_KEY
+    billing: credits
+    models: {triage: grok-4.3, draft: grok-4.3, verify: grok-4.3}
+    price_per_mtok: {input: 1.25, output: 2.50}
+    vision: true
+    json_mode: json_object
+
+llm:
+  temperature: 0.2
+  max_output_tokens: {triage: 500, draft: 700, verify: 400}
+  timeout_s: 120
+  retries: 1
+
+# Search at $0: raw results only (no LLM-written answers). Unmetered free sources run for every query;
+# the metered free tiers are rationed so they last from ~1 Dec to 5 Feb (about 70 days).
+search:
+  free_providers: [wikipedia, gdelt]   # GDELT DOC 2.0: news, no key, 1 request / 5 s
+  metered_providers: [serper, tavily]  # used only when free sources leave < min_candidates_before_metered
+  factcheck_api: true                  # Google Fact Check Tools; free key (GOOGLE_FACTCHECK_API_KEY), no billing
+  queries_per_post: 2
+  results_per_query: 6
+  metered_queries_per_post: 1
+  metered_per_run: 8
+  min_candidates_before_metered: 4
+  quotas:
+    serper: {lifetime: 2400, per_day: 34}   # 2,500 free ONCE; 34/day lasts ~70 days
+    tavily: {per_month: 950, per_day: 31}   # 1,000 free per month
+
+fetch:
+  max_pages_per_post: 4
+  max_chars_per_page: 2500        # keeps a draft prompt near 5K tokens (free-tier TPM is ~13-16K)
+  timeout_s: 15
+  # Domains that usually block bots or paywall: they tend to fail X's HTTP-200 URL check.
+  avoid_domains: [x.com, twitter.com, t.co, facebook.com, instagram.com, tiktok.com, wsj.com, ft.com,
+                  bloomberg.com, nytimes.com, washingtonpost.com, economist.com, archive.ph, archive.today]
+  prefer_domains: [apnews.com, reuters.com, bbc.com, bbc.co.uk, npr.org, pbs.org, cbsnews.com, abcnews.go.com,
+                   nbcnews.com, cnn.com, foxnews.com, theguardian.com, politifact.com, snopes.com, factcheck.org,
+                   fullfact.org, apnews.com, afp.com, usafacts.org, wikipedia.org, congress.gov, whitehouse.gov,
+                   cdc.gov, nih.gov, who.int, nasa.gov, bls.gov, census.gov, fec.gov, supremecourt.gov, justice.gov]
+
+# X post reads (requester-suggested source posts), $0.005 each, paid ONLY from organiser X API credits.
+# Off until the credits arrive and are confirmed to work without a card.
+x_reads:
+  enabled: false
+  billing: credits
+  max_reads_per_post: 3
+  price_per_read: 0.005
+
+feed:
+  max_results: 100              # posts per API page (max 100)
+  max_pages: 2
+  post_selection: ""            # e.g. "feed_lang:en". Leave empty for the contest default feed.
+  skip_possibly_sensitive: true
+  languages: [en]
+  max_post_age_hours: 48        # mining: AI notes written >24 h after the post get CRH half as often
+
+gates:
+  target_chars: 220             # self-imposed body limit (X allows 280, URLs not counted). Mining: <=200 is safest
+  min_triage_p: 0.45            # skip research when triage thinks a note is unlikely to be needed
+  min_draft_confidence: 0.65
+  min_verifier_p: 0.60
+  min_claim_opinion_score: 0.0  # X evaluate_note score; calibrate once the bucket thresholds are known
+  min_final_score: 0.55
+  require_quote_match: true     # at least one evidence quote must appear verbatim in a fetched source
+  risky_topics: [war_conflict, us_politics, immigration]   # mining: CRH 8.0-8.5%, CRNH up to 1.3%
+  risky_topic_extra: 0.10       # added to min_final_score on those topics
+  max_sources_cited: 3
+
+limits:
+  competition_daily_cap: 65     # hard contest cap (UTC day)
+  writer_daily_limit: 10        # X's WL for a new writer; raise as X's limit grows (or auto from errors)
+  test_mode_daily_cap: 60       # test notes per day (admission uses the 50 most recent)
+  per_run_note_cap: 6           # spreads notes (and free quotas) across the day; runs every 1-2 h
+  max_posts_per_run: 60         # posts considered per run (triage is cheap, research is not)
+  concurrency: 4                # posts processed in parallel (I/O bound: API calls and page fetches)
+
+budget:
+  # CASH (out of pocket). User rule: $0. Any call with a cash price is refused before it is sent.
+  daily_total_usd: 0.00
+  daily_llm_usd: 0.00
+  daily_search_usd: 0.00
+  daily_x_reads_usd: 0.00
+  per_run_total_usd: 0.00
+  monthly_total_usd: 0.00
+  # CREDITS granted by the organisers (not cash). Capped so they last; lifetime caps assume the first third.
+  daily_llm_credits_usd: 5.00
+  total_llm_credits_usd: 60.00
+  daily_x_reads_credits_usd: 2.00
+  total_x_reads_credits_usd: 150.00
+
+paths:
+  state_db: state/cnwriter.sqlite
+  log_dir: logs

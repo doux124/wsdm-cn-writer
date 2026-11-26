@@ -1,0 +1,62 @@
+from cnwriter.textutil import (assemble_note, counted_length, evaluator_url_tokens, lint_note, normalise_body,
+                               quote_found, snowflake_ms)
+
+
+def test_counted_length_ignores_urls():
+    text = assemble_note("Short body.", ["https://example.com/a/very/long/path/that/is/not/counted"])
+    assert counted_length(text) == len("Short body.") + 1
+
+
+def test_lint_accepts_clean_note():
+    ok, problems = lint_note("The eclipse lasts about 82 minutes, according to the space agency.",
+                             ["https://science.example.gov/x"])
+    assert ok, problems
+
+
+def test_lint_rejects_hashtag_mention_emoji_first_person():
+    for body, key in [("Fake news #hoax", "hashtag"), ("Ask @someone about it", "mention"),
+                      ("This is wrong \U0001F602", "emoji"), ("We found that it is wrong.", "first_person")]:
+        ok, problems = lint_note(body, ["https://a.example.com"])
+        assert not ok and any(p.startswith(key) for p in problems), (body, problems)
+
+
+def test_lint_rejects_banned_opener_and_opinion_label():
+    ok, p = lint_note("This post is misleading. The bridge is open.", ["https://a.example.com"])
+    assert not ok and "banned_opener" in p
+    ok, p = lint_note("The tax claim is opinion, but the numbers are off.", ["https://a.example.com"])
+    assert not ok and "opinion_label" in p
+
+
+def test_lint_flags_url_like_tokens_the_evaluator_would_fetch():
+    # "said.The" (missing space) and "Node.js" look like URLs to X's evaluator regex
+    ok, p = lint_note("Officials said.The bridge is open.", ["https://a.example.com"])
+    assert not ok and any(x.startswith("url_like_token_in_body") for x in p)
+
+
+def test_lint_requires_url_and_length():
+    ok, p = lint_note("No link here.", [])
+    assert not ok and "no_url" in p
+    ok, p = lint_note("x" * 300, ["https://a.example.com"])
+    assert not ok and any(x.startswith("too_long") for x in p)
+
+
+def test_normalise_strips_urls_and_markdown():
+    assert normalise_body("**Bold** claim https://evil.example.com here") == "Bold claim here"
+
+
+def test_evaluator_tokens_match_x_regex_behaviour():
+    toks = evaluator_url_tokens("See https://apnews.com/article/x. Also reuters.com")
+    flat = [v for vs in toks for v in vs]
+    assert "https://apnews.com/article/x" in flat and "reuters.com" in flat
+
+
+def test_quote_found():
+    src = "Totality will last about 82 minutes, officials said."
+    assert quote_found("will last about 82 minutes", src)
+    assert not quote_found("the dam failed due to sabotage", src)
+
+
+def test_snowflake_ms():
+    # 2026 snowflakes decode to 2026 timestamps
+    ms = snowflake_ms("1993456789012345601")
+    assert 1.75e12 < ms < 1.85e12

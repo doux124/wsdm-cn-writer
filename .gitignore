@@ -1,0 +1,24 @@
+# Secrets: never commit keys
+.env
+*.pem
+
+# Local state, logs and any X / Community Notes content (not for redistribution)
+state/
+logs/
+data/
+*.sqlite
+*.duckdb
+*.tsv
+*.zip
+exemplars_*local*.jsonl
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+
+.DS_Store

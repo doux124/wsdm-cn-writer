@@ -1,0 +1,103 @@
+{
+ "data": [
+  {
+   "id": "1993456789012345601",
+   "author_id": "111",
+   "created_at": "2026-11-24T10:00:00.000Z",
+   "lang": "en",
+   "possibly_sensitive": false,
+   "text": "NASA just confirmed the Moon will stay blood red for THREE DAYS next week. Stock up now!",
+   "attachments": {
+    "media_keys": [
+     "3_100"
+    ]
+   },
+   "note_request_suggestions": [
+    {
+     "suggestion_id": "9001",
+     "suggestion": "Eclipses last about an hour, not days"
+    }
+   ],
+   "suggested_source_links_with_counts": [
+    {
+     "url": "https://x.com/someone/status/1993456789000000000",
+     "count": "2"
+    }
+   ]
+  },
+  {
+   "id": "1993456789012345602",
+   "author_id": "222",
+   "created_at": "2026-11-24T11:00:00.000Z",
+   "lang": "en",
+   "possibly_sensitive": false,
+   "text": "Honestly pineapple on pizza is the best food ever invented and I will not be taking questions."
+  },
+  {
+   "id": "1993456789012345603",
+   "author_id": "333",
+   "created_at": "2026-11-24T12:00:00.000Z",
+   "lang": "en",
+   "possibly_sensitive": true,
+   "text": "Graphic footage from the scene."
+  },
+  {
+   "id": "1993456789012345604",
+   "author_id": "444",
+   "created_at": "2026-11-24T13:00:00.000Z",
+   "lang": "en",
+   "possibly_sensitive": false,
+   "text": "The city council of Springfield secretly voted to ban bicycles last night.",
+   "referenced_tweets": [
+    {
+     "type": "quoted",
+     "id": "1993456789012340000"
+    }
+   ]
+  },
+  {
+   "id": "1993456789012345605",
+   "author_id": "555",
+   "created_at": "2026-11-24T14:00:00.000Z",
+   "lang": "en",
+   "possibly_sensitive": false,
+   "text": "The Riverton dam collapsed this morning and the whole valley is flooded."
+  },
+  {
+   "id": "1993456789012345606",
+   "author_id": "666",
+   "created_at": "2026-11-24T15:00:00.000Z",
+   "lang": "es",
+   "possibly_sensitive": false,
+   "text": "Esto es falso."
+  }
+ ],
+ "includes": {
+  "media": [
+   {
+    "media_key": "3_100",
+    "type": "photo",
+    "url": "https://pbs.example.com/media/red_moon.jpg"
+   }
+  ],
+  "tweets": [
+   {
+    "id": "1993456789012340000",
+    "author_id": "777",
+    "created_at": "2026-11-24T09:00:00.000Z",
+    "text": "Springfield council meeting tonight at 7pm."
+   }
+  ]
+ },
+ "meta": {
+  "result_count": 6
+ },
+ "x_posts": {
+  "1993456789000000000": {
+   "id": "1993456789000000000",
+   "username": "spaceagency_example",
+   "created_at": "2026-11-20T00:00:00Z",
+   "text": "Reminder: the December 1 total lunar eclipse has about 82 minutes of totality. It will not last for days."
+  }
+ }
+}

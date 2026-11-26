@@ -1,0 +1,13 @@
+{
+  "lunar eclipse": [
+    {"url": "https://science.example.gov/eclipses/2026-lunar", "title": "Total lunar eclipse 2026: what to expect", "snippet": "Totality will last about 82 minutes.", "provider": "fixture", "rank": 0},
+    {"url": "https://blocked.example.com/moon", "title": "Moon facts", "snippet": "A paywalled article", "provider": "fixture", "rank": 1},
+    {"url": "https://x.com/user/status/1", "title": "X post", "snippet": "not citable", "provider": "fixture", "rank": 2}
+  ],
+  "springfield": [
+    {"url": "https://springfield.example.gov/council/minutes", "title": "Council minutes", "snippet": "Agenda items: parks budget.", "provider": "fixture", "rank": 0}
+  ],
+  "riverton": [
+    {"url": "https://news.example.com/riverton-dam", "title": "Riverton dam inspection completed", "snippet": "Engineers said the dam is sound.", "provider": "fixture", "rank": 0}
+  ]
+}

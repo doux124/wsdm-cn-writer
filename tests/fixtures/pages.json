@@ -1,0 +1,21 @@
+{
+  "https://science.example.gov/eclipses/2026-lunar": {
+    "status": 200,
+    "title": "Total lunar eclipse 2026: what to expect",
+    "date": "2026-11-20",
+    "text": "A total lunar eclipse will be visible on the night of December 1, 2026. The Moon will appear red during totality, which will last about 82 minutes. The whole eclipse, including partial phases, lasts a little over five hours. Lunar eclipses cannot last for days because the Moon moves out of Earth's shadow within hours."
+  },
+  "https://blocked.example.com/moon": {"status": 403, "title": "Forbidden", "text": ""},
+  "https://springfield.example.gov/council/minutes": {
+    "status": 200,
+    "title": "Council minutes",
+    "date": "2026-11-23",
+    "text": "The Springfield city council met on November 23, 2026. Agenda items included the parks budget and a public hearing on street lighting. No ordinance concerning bicycles was introduced or voted on at this meeting."
+  },
+  "https://news.example.com/riverton-dam": {
+    "status": 200,
+    "title": "Riverton dam inspection completed",
+    "date": "2026-11-24",
+    "text": "State engineers completed a scheduled inspection of the Riverton dam on Monday and said the structure is sound. Officials reported no flooding in the valley and no evacuation orders were issued by the county."
+  }
+}

@@ -1,0 +1,117 @@
+{
+ "1993456789012345601": {
+  "triage": {
+   "decision": "RESEARCH",
+   "skip_reason": "",
+   "demand": "A",
+   "main_claim": "The Moon will stay red for three days next week",
+   "search_queries": [
+    "lunar eclipse December 2026 duration",
+    "NASA blood moon three days fact check"
+   ],
+   "p_note_needed": 0.9
+  },
+  "draft": {
+   "decision": "WRITE NOTE",
+   "note": "The total lunar eclipse on December 1, 2026 will turn the Moon red for about 82 minutes, not three days. The full eclipse, including partial phases, lasts a little over five hours.",
+   "source_ids": [
+    1
+   ],
+   "misleading_tags": [
+    "factual_error"
+   ],
+   "evidence_quotes": [
+    {
+     "source_id": 1,
+     "quote": "which will last about 82 minutes"
+    }
+   ],
+   "confidence": 0.85,
+   "rationale": "Eclipse totality lasts minutes, not days."
+  },
+  "verify": {
+   "supported": true,
+   "addresses_main_claim": true,
+   "opinion_or_speculation": false,
+   "post_is_opinion_satire_or_joke": false,
+   "harassment_risk": false,
+   "p_helpful": 0.8,
+   "problems": [],
+   "note_needed": true
+  }
+ },
+ "1993456789012345602": {
+  "triage": {
+   "decision": "SKIP",
+   "skip_reason": "opinion",
+   "demand": "",
+   "main_claim": "",
+   "search_queries": [],
+   "p_note_needed": 0.02
+  }
+ },
+ "1993456789012345604": {
+  "triage": {
+   "decision": "RESEARCH",
+   "skip_reason": "",
+   "demand": "A",
+   "main_claim": "Springfield council voted to ban bicycles",
+   "search_queries": [
+    "Springfield city council bicycle ban vote"
+   ],
+   "p_note_needed": 0.6
+  },
+  "draft": {
+   "decision": "NOT ENOUGH EVIDENCE",
+   "note": "",
+   "source_ids": [],
+   "misleading_tags": [],
+   "evidence_quotes": [],
+   "confidence": 0.3,
+   "rationale": "Minutes cover one meeting only."
+  },
+  "verify": {
+   "supported": false
+  }
+ },
+ "1993456789012345605": {
+  "triage": {
+   "decision": "RESEARCH",
+   "skip_reason": "",
+   "demand": "A",
+   "main_claim": "The Riverton dam collapsed and flooded the valley",
+   "search_queries": [
+    "Riverton dam collapse flood"
+   ],
+   "p_note_needed": 0.8
+  },
+  "draft": {
+   "decision": "WRITE NOTE",
+   "note": "Riverton dam officials confirmed the dam failed due to sabotage by protesters.",
+   "source_ids": [
+    1
+   ],
+   "misleading_tags": [
+    "factual_error"
+   ],
+   "evidence_quotes": [
+    {
+     "source_id": 1,
+     "quote": "the dam failed due to sabotage by protesters"
+    }
+   ],
+   "confidence": 0.9,
+   "rationale": "hallucinated"
+  },
+  "verify": {
+   "supported": true,
+   "addresses_main_claim": true,
+   "opinion_or_speculation": false,
+   "post_is_opinion_satire_or_joke": false,
+   "harassment_risk": false,
+   "p_helpful": 0.9,
+   "problems": [],
+   "note_needed": true
+  }
+ }
+}

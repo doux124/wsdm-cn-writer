@@ -1,0 +1,94 @@
+name: cnwriter
+
+# NOT PUSHED YET. Before enabling: add the secrets listed below, then do one manual dry run.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Write notes but do not submit them"
+        type: boolean
+        default: true
+      max_posts:
+        description: "Max posts to consider this run"
+        default: "40"
+      profile:
+        description: "LLM chain from config.yaml (free_bonus, test_grok_credits)"
+        default: ""
+  schedule:
+    # Every 2 hours. Free-tier LLM rate limits make runs slower (~5-8 min), which exceeds a PRIVATE repo's
+    # 2,000 free minutes/month; GitHub Student Developer Pack (Pro, free, no card) gives 3,000. Or run on the Mac.
+    # On a PUBLIC repo minutes are free: switch to hourly ("17 * * * *"). Mining shows notes written
+    # 1-6 h after the post get rated Helpful most often, so do not go slower than every 2 h.
+    - cron: "17 */2 * * *"
+
+concurrency:
+  group: cnwriter
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  write:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: pip install -q -e .   # editable, so config.yaml and fixtures are read from the checkout
+
+      # The spend ledger and "posts already handled" list live in state/cnwriter.sqlite. Caches are
+      # immutable per key, so save under a new key each run and restore the newest one.
+      - name: Restore state
+        uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: cnwriter-state-${{ github.run_id }}
+          restore-keys: cnwriter-state-
+
+      - name: Offline self-test (no network)
+        run: python -m cnwriter run --offline > /dev/null
+
+      - name: Run writer
+        env:
+          X_API_KEY: ${{ secrets.X_API_KEY }}
+          X_API_KEY_SECRET: ${{ secrets.X_API_KEY_SECRET }}
+          X_ACCESS_TOKEN: ${{ secrets.X_ACCESS_TOKEN }}
+          X_ACCESS_TOKEN_SECRET: ${{ secrets.X_ACCESS_TOKEN_SECRET }}
+          XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          SERPER_API_KEY: ${{ secrets.SERPER_API_KEY }}
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+          GOOGLE_FACTCHECK_API_KEY: ${{ secrets.GOOGLE_FACTCHECK_API_KEY }}
+          # Repository VARIABLES (not secrets). Leave TEST_MODE unset/"true" until X admits the writer.
+          TEST_MODE: ${{ vars.TEST_MODE || 'true' }}
+          CNW_PROFILE: ${{ inputs.profile || vars.CNW_PROFILE || 'free_bonus' }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+          MAX_POSTS: ${{ inputs.max_posts || '40' }}
+        run: |
+          ARGS="--max-posts ${MAX_POSTS}"
+          if [ "${DRY_RUN}" = "true" ]; then ARGS="$ARGS --dry-run"; fi
+          python -m cnwriter run $ARGS
+
+      - name: Save state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: state
+          key: cnwriter-state-${{ github.run_id }}
+
+      - name: Upload run log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: run-log-${{ github.run_id }}
+          path: logs/
+          retention-days: 7
+          if-no-files-found: ignore
