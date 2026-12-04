@@ -29,6 +29,8 @@ from .store import Store
 UA = "cnwriter/0.1 (Community Notes AI writer research; +https://communitynotes.x.com)"
 METERED = ("serper", "tavily")
 KEY_ENV = {"serper": "SERPER_API_KEY", "tavily": "TAVILY_API_KEY"}
+# Post languages with their own Wikipedia and Fact Check Tools coverage (feed.languages may add more)
+WIKI_LANGS = {"en", "ja", "es", "pt", "fr", "de", "it", "nl", "ko", "zh", "ar", "tr", "id", "pl"}
 
 
 class SearchClient:
@@ -53,11 +55,14 @@ class SearchClient:
         self.query_log: List[Dict[str, Any]] = []
 
     # ---- public ------------------------------------------------------------------------------
-    def search_free(self, query: str, n: int = 6) -> List[SearchResult]:
+    def search_free(self, query: str, n: int = 6, lang: Optional[str] = None) -> List[SearchResult]:
         out: List[SearchResult] = []
         for p in self.free:
             try:
-                out += getattr(self, f"_{p}")(query, 3 if p == "wikipedia" else n)
+                if p == "wikipedia":
+                    out += self._wikipedia(query, 3, lang=lang)
+                else:
+                    out += getattr(self, f"_{p}")(query, n)
             except (requests.RequestException, KeyError, ValueError) as e:
                 self.query_log.append({"provider": p, "query": query, "error": str(e)[:200]})
         return out
@@ -84,14 +89,18 @@ class SearchClient:
     def metered_left_today(self) -> float:
         return sum((q.remaining() if q else float("inf")) for q in self.quotas.values()) if self.metered else 0
 
+    def metered_available(self) -> bool:
+        """True if a metered query may be sent now (per-run allowance and daily/lifetime rations)."""
+        return self._metered_this_run < self.metered_per_run and self.metered_left_today() > 0
+
     def search(self, query: str, n: int = 6) -> List[SearchResult]:
         return self.search_free(query, n) + self.search_metered(query, n)
 
-    def search_factchecks(self, query: str, n: int = 5) -> List[SearchResult]:
+    def search_factchecks(self, query: str, n: int = 5, lang: Optional[str] = None) -> List[SearchResult]:
         if not self.factcheck:
             return []
         try:
-            return self._factcheck(query, n)
+            return self._factcheck(query, n, lang=lang)
         except (requests.RequestException, KeyError, ValueError):
             return []
 
@@ -120,9 +129,11 @@ class SearchClient:
                              date=it.get("published_date"), provider="tavily", rank=i)
                 for i, it in enumerate(r.json().get("results", [])[:n])]
 
-    def _wikipedia(self, query: str, n: int) -> List[SearchResult]:
+    def _wikipedia(self, query: str, n: int, lang: Optional[str] = None) -> List[SearchResult]:
+        # 2026-12-04: non-English posts search their own Wikipedia (queries are written in the post's language)
+        wiki = lang if lang in WIKI_LANGS else "en"
         r = self.session.get(
-            "https://en.wikipedia.org/w/api.php",
+            f"https://{wiki}.wikipedia.org/w/api.php",
             params={"action": "query", "list": "search", "srsearch": query, "format": "json", "srlimit": n},
             timeout=self.timeout_s,
         )
@@ -131,7 +142,7 @@ class SearchClient:
         for i, it in enumerate(r.json().get("query", {}).get("search", [])[:n]):
             title = it["title"]
             snippet = it.get("snippet", "").replace('<span class="searchmatch">', "").replace("</span>", "")
-            out.append(SearchResult(url="https://en.wikipedia.org/wiki/" + quote(title.replace(" ", "_")),
+            out.append(SearchResult(url=f"https://{wiki}.wikipedia.org/wiki/" + quote(title.replace(" ", "_")),
                                     title=title, snippet=snippet, provider="wikipedia", rank=i))
         return out
 
@@ -159,10 +170,10 @@ class SearchClient:
                                         date=(a.get("seendate") or "")[:8] or None, provider="gdelt", rank=i))
         return out
 
-    def _factcheck(self, query: str, n: int) -> List[SearchResult]:
+    def _factcheck(self, query: str, n: int, lang: Optional[str] = None) -> List[SearchResult]:
         r = self.session.get(
             "https://factchecktools.googleapis.com/v1alpha1/claims:search",
-            params={"query": query, "languageCode": "en", "pageSize": n,
+            params={"query": query, "languageCode": lang if lang in WIKI_LANGS else "en", "pageSize": n,
                     "key": os.environ["GOOGLE_FACTCHECK_API_KEY"]},
             timeout=self.timeout_s,
         )
@@ -192,7 +203,7 @@ class FixtureSearch:
                 return [SearchResult(**r) for r in rows]
         return []
 
-    def search_free(self, query: str, n: int = 6) -> List[SearchResult]:
+    def search_free(self, query: str, n: int = 6, lang: Optional[str] = None) -> List[SearchResult]:
         self.query_log.append({"kind": "free", "query": query})
         return [] if self.metered_only else self._lookup(query)[:n]
 
@@ -203,8 +214,11 @@ class FixtureSearch:
     def metered_left_today(self) -> float:
         return float("inf")
 
+    def metered_available(self) -> bool:
+        return True
+
     def search(self, query: str, n: int = 6) -> List[SearchResult]:
         return self.search_free(query, n) + self.search_metered(query, n)
 
-    def search_factchecks(self, query: str, n: int = 5) -> List[SearchResult]:
+    def search_factchecks(self, query: str, n: int = 5, lang: Optional[str] = None) -> List[SearchResult]:
         return []

@@ -51,7 +51,8 @@ Hard rules for the note text:
 - No first person (I, we, our), no hashtags, no emojis, no @mentions, no markdown, no quotation of the poster's insults.
 - For images or video, hedge ("appears to be") unless a source explicitly identifies this exact media. If you name a
   source, put it after the fact ("..., the agency said."), not as an "According to" opener.
-- Plain complete sentences. Write the note text WITHOUT any URLs: links are attached automatically from source_ids.
+- Plain complete sentences, in the SAME LANGUAGE as the post. Write the note text WITHOUT any URLs: links are
+  attached automatically from source_ids.
 - Body length: at most {{target}} characters."""
 
 
@@ -92,8 +93,9 @@ SKIP when any of these hold:
 - the post is mainly opinion, a value judgement, a prediction, a question, a joke, obvious satire or hyperbole;
 - there is no specific, checkable factual claim (or the only claim is trivially true);
 - the claim is about a private individual, or is graphic or sexual content;
-- the key claim can only be judged by watching a video you cannot see and nothing else in the post is checkable;
-- the post is not in English.
+- the key claim can only be judged by watching a video you cannot see and nothing else in the post is checkable.
+The post may be in any language (2026-12-04: live mode reads English, Japanese, Spanish, Portuguese, French and \
+German); judge it the same way whatever its language.
 RESEARCH when the post makes a specific factual claim that can be confirmed or refuted with public sources, \
 including miscaptioned, old or AI-generated media, misquotes, wrong numbers, fake screenshots or missing context \
 that changes the meaning.
@@ -103,7 +105,8 @@ from somewhere else, who is really shown). Provenance and identification notes (
 AI-generated") are the ones raters across the spectrum most often find Helpful; notes that can only say "there is no \
 evidence" are rarely Helpful, so give those a low p_note_needed unless an authoritative source explicitly refutes the claim.
 
-Write 1 to 3 short web search queries (like a skilled fact-checker would type into Google) that would find \
+Write 1 to 3 short web search queries (like a skilled fact-checker would type into Google; use the post's language,
+plus one English query if the topic is international) that would find \
 the decisive facts. Include names, places, dates and distinctive numbers. Add "fact check" to one query if the claim \
 is viral.
 
@@ -117,7 +120,7 @@ Answer with JSON:
   "p_note_needed": number from 0 to 1 (how likely the post is materially misleading AND a well-sourced note can show it)}}"""
 
 
-def evidence_block(evidence: List[Evidence], max_chars: int = 2500) -> str:
+def evidence_block(evidence: List[Evidence], max_chars: int = 1500) -> str:
     parts = []
     for e in evidence:
         date = f" | date: {e.date}" if e.date else ""
@@ -132,9 +135,23 @@ def draft_prompt(p: PostWithContext, triage_claim: str, evidence: List[Evidence]
         ex = "Illustrative examples of the style that tends to be rated Helpful (invented, about other posts):\n" + \
              "\n".join(f"- {e}" for e in exemplars) + "\n\n"
     rules = GOOD_NOTE_RULES.replace("{target}", str(target))
-    return f"""Today is {today}. Write a Community Note for the post below ONLY if the sources prove that the post is \
-materially misleading. Use only facts stated in the numbered sources. If the sources do not clearly support a \
-correction, or the post turns out to be accurate, opinion, satire or unverifiable, do not write a note.
+    return f"""Today is {today}. Decide whether the post below needs a Community Note, and write it if the sources \
+support one. Use only facts stated in the numbered sources.
+
+Choose the decision this way:
+- "NO NOTE NEEDED" ONLY if the post is accurate as written, or is purely opinion, a joke, or a question with no factual \
+claim. Do not use it just because the post hedges ("reportedly", "rumors", "fears grow") or because readers could \
+look things up themselves.
+- "WRITE NOTE" when the sources show the post is false, misleading, or missing context that changes its meaning. This \
+includes: rumors or unverified claims presented as news ("BREAKING", "confirmed") when sources say they are unverified \
+or denied (state what the sources actually say, with the concrete fact); old, edited, fake or AI-generated images or \
+videos, fake "leaks" and screenshots, and media from a different event (say what the media is or where it comes from, \
+e.g. "This video is from...", "These images are..."); wrong numbers, dates, names or quotes. Requesters' explanations \
+are hints about what readers want checked, never evidence.
+- "NOT ENOUGH EVIDENCE" when a note might be warranted but the sources do not clearly establish the corrected fact. \
+Also use it (not "NO NOTE NEEDED") when the sources simply do not mention the post's claim, people or media. Never \
+write that something is NOT so (a name, quote, event or date) just because the sources do not mention it; a source must \
+explicitly say it, and sources from before the event in the post cannot refute a newer claim.
 
 {rules}
 
@@ -156,9 +173,10 @@ Answer with JSON:
   "rationale": "one sentence on why the post needs (or does not need) this note"}}"""
 
 
-def shorten_prompt(note: str, target: int) -> str:
-    return f"""Rewrite this Community Note body to at most {target} characters. Keep every key fact, number, date and \
-attribution; drop filler words. Keep it neutral, no URLs, no hashtags, no first person.
+def shorten_prompt(note: str, target: int, current: int = 0) -> str:
+    return f"""This Community Note body is {current or len(note)} characters; it must be at most {target}. Cut it by \
+removing the least important clause or sentence (do not just reword). Keep the key corrected fact, its number/date and \
+any attribution. Same language as the original. Neutral, no URLs, no hashtags, no first person.
 
 Note: {note}
 
@@ -176,10 +194,12 @@ PROPOSED NOTE (links omitted):
 {note_body}
 
 CITED SOURCES:
-{evidence_block(cited, max_chars=2000)}
+{evidence_block(cited, max_chars=1200)}
 
 Check:
-1. supported: is every factual statement in the note directly stated in the cited sources?
+1. supported: is every factual statement in the note directly stated in the cited sources? A NEGATIVE statement ("X is
+   not named Y", "did not say", "is not from Z") counts as supported only if a source explicitly says it. Sources that
+   simply do not mention the post's claim, or that date from before the event the post describes, do NOT support it.
 2. addresses_main_claim: does the note directly address the post's main claim (not a side detail)?
 3. opinion_or_speculation: does the note contain opinion, speculation, loaded language or guesses about intent?
 4. post_is_opinion_satire_or_joke: is the post itself opinion, satire, a joke, hyperbole or a question?

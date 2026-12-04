@@ -8,12 +8,30 @@
 # LLM: an ordered fallback CHAIN of OpenAI-compatible endpoints. On a 429, an exhausted free quota or a
 # server error the next one is tried. Every model in the bonus chain is open-weight with <=50B TOTAL
 # parameters, so falling back never breaks bonus eligibility. Override with --profile or CNW_PROFILE.
-active_chain: free_bonus
+active_chain: test_groq_first
 
 chains:
-  free_bonus: [gemini_gemma31, gemini_gemma26, openrouter_free_gemma31, groq_qwen27]
+  free_bonus: [gemini_gemma31, groq_qwen27, groq_gptoss20, gemini_gemma26, openrouter_free_gemma31]
+  # Groq first: AI Studio Gemma (503s) and OpenRouter :free (429s) were unreliable on 2026-11-26
+  test_groq_first: [groq_qwen27, groq_gptoss20, gemini_gemma31, openrouter_free_gemma31]
   # Only if the organisers' Grok credits work WITHOUT a card on console.x.ai (pre-12 Dec test mode only).
-  test_grok_credits: [xai_grok, gemini_gemma31, gemini_gemma26]
+  test_grok_credits: [xai_grok, groq_qwen27, groq_gptoss20]   # test mode only; official scoring uses free_bonus
+
+# 2026-12-04: per-stage provider order inside a chain (providers not listed keep chain order after these).
+# Bonus registration (4 Dec): "<50B total". Gemma 4 26B-A4B (25.2B total, vision) answered on 4 Dec while
+# Gemma 4 31B returned 503; Groq gives each model only ~200K tokens/day, so the high-volume triage goes to
+# Gemma 26B and the quality-critical draft/verify to the dense Qwen3.8-27B first. Revisit from shadow logs.
+chain_stage_order:
+  free_bonus:
+    triage: [gemini_gemma26, groq_gptoss20, groq_qwen27, gemini_gemma31]
+    draft: [groq_qwen27, gemini_gemma31, gemini_gemma26, groq_gptoss20]
+    verify: [groq_qwen27, gemini_gemma26, gemini_gemma31, groq_gptoss20]
+
+# 2026-12-04: shadow-test the official-scoring chain while Grok writes the live notes (until 12 Dec).
+shadow:
+  enabled: true
+  chain: free_bonus
+  time_budget_s: 300            # per run, after submissions; leftover items are dropped, not carried over
 
 profiles:
   gemini_gemma31:               # Google AI Studio free tier (no card; prompts may be used by Google)
@@ -26,6 +44,9 @@ profiles:
     json_mode: none             # JSON parsed from text; Gemma on the Gemini API may not support JSON mode
     system_role: true
     # Not published; forum reports for Gemma 4 free tier: ~30 RPM, ~14-16K input TPM, 1,500 or 14,400 RPD.
+    retries: 1                  # free tier often returns 503 "high demand"; the chain circuit-breaks after 2 fails
+    timeout_s: 60
+    backoff_s: 10
     limits: {rpm: 25, tpm: 13000, rpd: 1400, max_wait_s: 150}
   gemini_gemma26:               # same API, separate per-model quota; 25.2B total / 3.8B active MoE
     base_url: https://generativelanguage.googleapis.com/v1beta/openai
@@ -36,6 +57,9 @@ profiles:
     image_mode: data_url
     json_mode: none
     system_role: true
+    retries: 1                  # free tier often returns 503 "high demand"; the chain circuit-breaks after 2 fails
+    timeout_s: 60
+    backoff_s: 10
     limits: {rpm: 25, tpm: 13000, rpd: 1400, max_wait_s: 150}
   openrouter_free_gemma31:      # OpenRouter ":free" variant: 20 RPM, 50 requests/day with $0 purchased
     base_url: https://openrouter.ai/api/v1
@@ -52,47 +76,89 @@ profiles:
     models: {triage: qwen/qwen3.8-27b, draft: qwen/qwen3.8-27b, verify: qwen/qwen3.8-27b}
     vision: false
     json_mode: json_object
-    limits: {rpm: 25, tpm: 7000, rpd: 900, tpd: 180000, max_wait_s: 90}
-  xai_grok:                     # organiser Grok credits (NOT cash); capped by budget.*_llm_credits_usd
-    base_url: https://api.x.ai/v1
+    # measured 2026-11-26 from x-ratelimit headers: 1,000 requests/day, 8,000 tokens/min (input + max_tokens)
+    limits: {rpm: 25, tpm: 7600, rpd: 950, tpd: 190000, max_wait_s: 600}   # waiting on Groq beats failing over
+    # Groq counts max_tokens against TPM: keep output caps small and switch Qwen's thinking off
+    max_output_tokens: {triage: 600, draft: 1000, verify: 600}
+    extra_body: {reasoning_effort: none}
+  groq_gptoss20:                # Groq free plan, separate per-model quota: gpt-oss-20b (21B total / 3.6B active, Apache-2.0)
+    base_url: https://api.groq.com/openai/v1
+    api_key_env: GROQ_API_KEY
+    billing: free
+    models: {triage: openai/gpt-oss-20b, draft: openai/gpt-oss-20b, verify: openai/gpt-oss-20b}
+    vision: false
+    json_mode: json_object
+    limits: {rpm: 25, tpm: 7600, rpd: 950, tpd: 190000, max_wait_s: 600}
+    max_output_tokens: {triage: 1000, draft: 1500, verify: 1000}   # reasoning tokens count as output
+    extra_body: {reasoning_effort: low}
+  xai_grok:                     # TEST MODE ONLY. Organiser Grok credits (not cash): capped by budget.*_llm_credits_usd.
+    base_url: https://api.x.ai/v1  # chat completions only: NO server-side search tools (billed separately)
     api_key_env: XAI_API_KEY
     billing: credits
-    models: {triage: grok-4.3, draft: grok-4.3, verify: grok-4.3}
+    # cheapest vision-capable Grok (2026-11-26 /v1/language-models): $1.25 in / $2.50 out per M, no reasoning tokens
+    models: {triage: grok-4.20-0309-non-reasoning, draft: grok-4.20-0309-non-reasoning, verify: grok-4.20-0309-non-reasoning}
     price_per_mtok: {input: 1.25, output: 2.50}
     vision: true
+    image_mode: data_url        # we fetch pbs.twimg.com images ourselves (robust to host blocks)
     json_mode: json_object
+    max_output_tokens: {triage: 600, draft: 900, verify: 500}
 
 llm:
   temperature: 0.2
-  max_output_tokens: {triage: 500, draft: 700, verify: 400}
-  timeout_s: 120
+  # Gemma 4 on the Gemini API always "thinks" (inline <thought> text, cannot be turned off there), so the
+  # output caps must leave room for the reasoning before the JSON answer.
+  max_output_tokens: {triage: 3000, draft: 4000, verify: 3000}
+  timeout_s: 150
   retries: 1
+  backoff_s: 2
 
 # Search at $0: raw results only (no LLM-written answers). Unmetered free sources run for every query;
 # the metered free tiers are rationed so they last from ~1 Dec to 5 Feb (about 70 days).
 search:
-  free_providers: [wikipedia, gdelt]   # GDELT DOC 2.0: news, no key, 1 request / 5 s
+  free_providers: [wikipedia]          # GDELT dropped 2026-11-26: rate-limited, slow, 0 results
   metered_providers: [serper, tavily]  # used only when free sources leave < min_candidates_before_metered
   factcheck_api: true                  # Google Fact Check Tools; free key (GOOGLE_FACTCHECK_API_KEY), no billing
   queries_per_post: 2
   results_per_query: 6
-  metered_queries_per_post: 1
-  metered_per_run: 8
-  min_candidates_before_metered: 4
+  metered_queries_per_post: 2
+  metered_per_run: 80
+  min_candidates_before_metered: 3   # non-Wikipedia candidates
+  # 2026-11-29 (user chose "smarter triage", no larger rations): metered search only for posts whose triage
+  # p_note_needed is at least this. Calibration (mining/calibrate_triage.py, 250 posts with known outcomes):
+  # p<0.70 0/35 notes, p=0.70 2/82 (mostly NO NOTE NEEDED), 0.75-0.80 7/101, p>=0.85 10/31. A 0.75 bar cuts
+  # research by 38% and keeps 17 of 19 notes (about 8 researched posts per note instead of 11).
+  # 2026-12-02: lowered to 0.70. On 1 Dec (UTC) the 0.75 bar gave 0 notes from 16 drafts while 46 of 65 searches
+  # went unused and 33 posts at p=0.70 were skipped. Posts are researched in order of p, so 0.70 posts only use
+  # what higher-p posts leave over.
+  min_triage_p_for_metered: 0.70
+  # 2026-12-03: the first Not Helpful note (Massie/"BAAJA", us_politics) came from a p=0.70 post researched only
+  # because of the lower bar. Risky topics (gates.risky_topics) keep the 0.75 bar.
+  min_triage_p_for_metered_risky: 0.75
+  # 2026-12-04: non-English posts are new in live mode, so they start at the stricter bar too.
+  min_triage_p_for_metered_non_en: 0.75
+  # Live mode: share the day's metered ration over the hourly runs left in the UTC day, so posts that arrive
+  # later still get researched (the first live run used the whole 29 Nov ration by 09:00 SGT).
+  spread_live: true
+  spread_awake_fraction: 0.5    # share of scheduled runs that actually happen (the Mac sleeps)
+  runs_per_hour: 3              # 2026-12-04: launchd StartInterval 1200 s (was 3600)
+  metered_per_run_live_min: 4
   quotas:
     serper: {lifetime: 2400, per_day: 34}   # 2,500 free ONCE; 34/day lasts ~70 days
     tavily: {per_month: 950, per_day: 31}   # 1,000 free per month
+  quotas_test:                   # test mode until admission (lifetime Serper cap still applies)
+    serper: {lifetime: 2400, per_day: 70}    # 2026-11-28 bar passed at 50 notes: back to 70 to save Serper for live scoring (push was 150-200)
+    tavily: {per_month: 950, per_day: 60}    # 2026-11-28 back to 60 after the push
 
 fetch:
-  max_pages_per_post: 4
-  max_chars_per_page: 2500        # keeps a draft prompt near 5K tokens (free-tier TPM is ~13-16K)
-  timeout_s: 15
+  max_pages_per_post: 3
+  max_chars_per_page: 1500        # keeps a draft request under ~4.5K tokens (Groq free TPM is 8K incl. output)
+  timeout_s: 8
   # Domains that usually block bots or paywall: they tend to fail X's HTTP-200 URL check.
   avoid_domains: [x.com, twitter.com, t.co, facebook.com, instagram.com, tiktok.com, wsj.com, ft.com,
                   bloomberg.com, nytimes.com, washingtonpost.com, economist.com, archive.ph, archive.today]
   prefer_domains: [apnews.com, reuters.com, bbc.com, bbc.co.uk, npr.org, pbs.org, cbsnews.com, abcnews.go.com,
                    nbcnews.com, cnn.com, foxnews.com, theguardian.com, politifact.com, snopes.com, factcheck.org,
-                   fullfact.org, apnews.com, afp.com, usafacts.org, wikipedia.org, congress.gov, whitehouse.gov,
+                   fullfact.org, apnews.com, afp.com, usafacts.org, congress.gov, whitehouse.gov,
                    cdc.gov, nih.gov, who.int, nasa.gov, bls.gov, census.gov, fec.gov, supremecourt.gov, justice.gov]
 
 # X post reads (requester-suggested source posts), $0.005 each, paid ONLY from organiser X API credits.
@@ -106,10 +172,33 @@ x_reads:
 feed:
   max_results: 100              # posts per API page (max 100)
   max_pages: 2
+  max_pages_test: 10            # organisers' tip: test notes on posts deeper in the feed earn admission faster
+  post_selection_test: "feed_lang:all"   # 2026-11-27: on for the admission push (771 vs 476 posts)
+  languages_test: []           # test mode: any language (notes are written in the post's language)
   post_selection: ""            # e.g. "feed_lang:en". Leave empty for the contest default feed.
   skip_possibly_sensitive: true
-  languages: [en]
-  max_post_age_hours: 48        # mining: AI notes written >24 h after the post get CRH half as often
+  # 2026-12-04: live mode adds the big Community Notes languages. 35% of feed posts (29 Nov to 3 Dec) were not
+  # English (ja 114, es 75, fr 27, pt 26). Prompts already write in the post's language (test mode did so).
+  languages: [en, ja, es, pt, fr, de]
+  # 2026-12-04: 48 -> 24. Mining: AI notes written >24 h after the post get CRH half as often; posts reach the
+  # feed at a median age of 6.6 h, so this only drops stale rechecks.
+  max_post_age_hours: 24
+  # Research order = triage p + small nudges (organisers' tips: fresh, widely seen posts get rated more):
+  priority_engagement_weight: 0.03   # x clamp(log10(impressions) - centre, -2, 2): 10M views +0.06, 1K -0.06
+  priority_engagement_centre: 5.0    # 100K views. Live feed 4 Dec: p10 29K, median 203K, p90 2.0M impressions
+  priority_age_per_h: 0.005          # minus this per hour of post age beyond 6 h
+  max_post_age_hours_test: 100000  # test mode: no age limit (organisers' tip)
+
+# TEST MODE ONLY: slightly looser gates so the test feed yields enough notes to learn the evaluator's
+# score-to-bucket mapping. Evidence, quote-match and "note needed" gates are unchanged.
+gates_test:
+  min_claim_opinion_score: 0.0  # only positive scores: protects the >=30% high / <=30% low admission bar
+  soft_verifier: true          # 'misses main claim' / 'post is opinion' become score penalties in test mode
+  soft_verifier_penalty: 0.12
+  min_final_score: 0.45
+  min_triage_p: 0.35
+  min_draft_confidence: 0.55
+  min_verifier_p: 0.50
 
 gates:
   target_chars: 220             # self-imposed body limit (X allows 280, URLs not counted). Mining: <=200 is safest
@@ -122,14 +211,19 @@ gates:
   risky_topics: [war_conflict, us_politics, immigration]   # mining: CRH 8.0-8.5%, CRNH up to 1.3%
   risky_topic_extra: 0.10       # added to min_final_score on those topics
   max_sources_cited: 3
+  # 2026-11-29: a note whose ONLY links are on these hosts is refused (live dry run cited just a YouTube Short)
+  weak_source_domains: [youtube.com, youtu.be, reddit.com, quora.com, medium.com, substack.com, blogspot.com,
+                        wordpress.com, tumblr.com, pinterest.com, linkedin.com, threads.net, bsky.app, rumble.com,
+                        bitchute.com, t.me, telegram.me, fandom.com, change.org]
 
 limits:
   competition_daily_cap: 65     # hard contest cap (UTC day)
   writer_daily_limit: 10        # X's WL for a new writer; raise as X's limit grows (or auto from errors)
   test_mode_daily_cap: 60       # test notes per day (admission uses the 50 most recent)
-  per_run_note_cap: 6           # spreads notes (and free quotas) across the day; runs every 1-2 h
+  per_run_note_cap_test: 10     # test notes per run
+  per_run_note_cap: 2           # 2026-11-29: X allows 5/day at first, so spread them over hourly runs (was 5)
   max_posts_per_run: 60         # posts considered per run (triage is cheap, research is not)
-  concurrency: 4                # posts processed in parallel (I/O bound: API calls and page fetches)
+  concurrency: 2                # posts in parallel; free-tier LLM TPM limits make more pointless
 
 budget:
   # CASH (out of pocket). User rule: $0. Any call with a cash price is refused before it is sent.
@@ -140,8 +234,8 @@ budget:
   per_run_total_usd: 0.00
   monthly_total_usd: 0.00
   # CREDITS granted by the organisers (not cash). Capped so they last; lifetime caps assume the first third.
-  daily_llm_credits_usd: 5.00
-  total_llm_credits_usd: 60.00
+  daily_llm_credits_usd: 6.00     # user cap 2026-11-26: Grok <= $6/day
+  total_llm_credits_usd: 55.00     # and <= $55 total ($67 granted)
   daily_x_reads_credits_usd: 2.00
   total_x_reads_credits_usd: 150.00
 

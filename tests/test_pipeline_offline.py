@@ -13,7 +13,10 @@ from cnwriter.xapi import FixtureXClient, parse_eligible_response
 
 
 def make_ctx(fixtures_dir, llm_responses, dry_run=True, overrides=None, claim_opinion=0.8):
-    cfg = load_config(overrides={"feed": {"max_post_age_hours": 1e12}, **(overrides or {})})
+    import tempfile
+    cfg = load_config(overrides={"feed": {"max_post_age_hours": 1e12, "max_post_age_hours_test": 1e12, "languages_test": ["en"]},
+                                 "paths": {"state_db": ":memory:", "log_dir": tempfile.mkdtemp(prefix="cnw-test-logs-")},
+                                 **(overrides or {})})
 
     def responder(stage, user):
         if "Rewrite this Community Note body" in user:
@@ -42,7 +45,8 @@ def test_parse_eligible(fixtures_dir):
 
 
 def test_offline_dry_run_end_to_end(fixtures_dir, llm_responses):
-    ctx = make_ctx(fixtures_dir, llm_responses)
+    # metered bar off, so the p=0.6 fixture post still reaches the draft stage
+    ctx = make_ctx(fixtures_dir, llm_responses, overrides={"search": {"min_triage_p_for_metered": 0.0}})
     s = run_once(ctx)
     by_post = {}
     for o in s["outcomes"]:
@@ -58,7 +62,7 @@ def test_offline_dry_run_end_to_end(fixtures_dir, llm_responses):
     assert by_post["1993456789012345602"][0]["reason"] == "opinion"              # triage skip
     assert by_post["1993456789012345603"][0]["reason"] == "possibly_sensitive"    # prefilter
     assert by_post["1993456789012345606"][0]["reason"] == "lang:es"               # prefilter
-    assert by_post["1993456789012345604"][0]["reason"] == "draft:NOT ENOUGH EVIDENCE"
+    assert by_post["1993456789012345604"][0]["reason"].startswith("draft:NOT ENOUGH EVIDENCE")
     assert by_post["1993456789012345605"][0]["reason"] == "quote_not_found_in_source"  # hallucination guard
     assert s["submitted"] == 1
 
@@ -83,7 +87,7 @@ def test_live_submit_in_test_mode(fixtures_dir, llm_responses):
 
 
 def test_low_claim_opinion_blocks(fixtures_dir, llm_responses):
-    ctx = make_ctx(fixtures_dir, llm_responses, overrides={"gates": {"min_claim_opinion_score": 0.5}},
+    ctx = make_ctx(fixtures_dir, llm_responses, overrides={"gates": {"min_claim_opinion_score": 0.5}, "gates_test": {"min_claim_opinion_score": 0.5}},
                    claim_opinion=0.2)
     s = run_once(ctx)
     assert s["submitted"] == 0
@@ -118,3 +122,213 @@ def test_verifier_note_not_needed_blocks(fixtures_dir, llm_responses):
     s = run_once(ctx)
     assert s["submitted"] == 0
     assert any(o.get("reason") == "verify:note_not_needed" for o in s["outcomes"])
+
+
+class _NoMeteredLeft:
+    """Fixture search whose free sources return nothing and whose metered ration is used up."""
+
+    def __init__(self, inner):
+        self.inner = inner
+        self.metered_calls = 0
+
+    def search_free(self, query, n=6, lang=None):
+        return []
+
+    def search_factchecks(self, query, n=5, lang=None):
+        return []
+
+    def search_metered(self, query, n=6):
+        self.metered_calls += 1
+        return self.inner._lookup(query)[:n]
+
+    def metered_left_today(self):
+        return 5
+
+    def metered_available(self):
+        return False
+
+
+def test_low_triage_p_skips_metered_search(fixtures_dir, llm_responses):
+    # default bar (0.75): the p=0.6 post gets free sources only, and thin free results mean no draft
+    ctx = make_ctx(fixtures_dir, llm_responses)
+    s = run_once(ctx)
+    out = [o for o in s["outcomes"] if o["post_id"] == "1993456789012345604"][0]
+    assert out["decision"] == "skipped" and out["reason"].startswith("low_p_thin_free_evidence")
+    assert out["triage_p"] == 0.6
+    assert ctx.store.post_status("1993456789012345604")["decision"] == "skipped"
+    assert s["submitted"] == 1   # the p=0.9 post is unaffected
+
+
+def test_no_metered_left_defers_instead_of_drafting(fixtures_dir, llm_responses):
+    ctx = make_ctx(fixtures_dir, llm_responses, overrides={"search": {"min_triage_p_for_metered": 0.0}})
+    ctx.search = _NoMeteredLeft(ctx.search)
+    s = run_once(ctx)
+    research = {o["post_id"]: o for o in s["outcomes"] if o["stage"] == "research"}
+    assert research["1993456789012345601"]["reason"] == "no_search_quota"
+    assert research["1993456789012345604"]["reason"] == "no_search_quota"
+    assert ctx.search.metered_calls == 0
+    assert ctx.store.post_status("1993456789012345601")["decision"] == "recheck"
+    assert s["submitted"] == 0
+
+
+def test_metered_run_allowance_spreads_the_day(fixtures_dir, llm_responses, monkeypatch):
+    from datetime import datetime, timezone
+    import cnwriter.pipeline as pl
+
+    ctx = make_ctx(fixtures_dir, llm_responses, overrides={"search": {"runs_per_hour": 1}})
+    assert pl.metered_run_allowance(ctx) is None          # test mode: no spreading
+    ctx.test_mode = False
+
+    class S:
+        def __init__(self, left):
+            self.left = left
+
+        def metered_left_today(self):
+            return self.left
+
+    class FakeDT(datetime):
+        now_value = datetime(2026, 11, 29, 1, 0, tzinfo=timezone.utc)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.now_value
+
+    monkeypatch.setattr(pl, "datetime", FakeDT)
+    ctx.search = S(65)
+    assert pl.metered_run_allowance(ctx) == 6              # 65 / (23 h x 0.5)
+    FakeDT.now_value = datetime(2026, 11, 29, 23, 30, tzinfo=timezone.utc)
+    ctx.search = S(30)
+    assert pl.metered_run_allowance(ctx) == 30             # last run of the UTC day may use the rest
+    ctx.search = S(2)
+    FakeDT.now_value = datetime(2026, 11, 29, 1, 0, tzinfo=timezone.utc)
+    assert pl.metered_run_allowance(ctx) == 2              # never more than what is left
+    ctx.search = S(float("inf"))
+    assert pl.metered_run_allowance(ctx) is None           # unmetered fixture
+    # 2026-12-04: runs every 20 min share the same ration 3 ways (floor of 4 per run)
+    ctx.cfg = load_config(overrides={"search": {"runs_per_hour": 3}})
+    ctx.search = S(200)
+    assert pl.metered_run_allowance(ctx) == 6              # 200 / (23 h x 3 x 0.5) = 5.8
+    ctx.search = S(65)
+    assert pl.metered_run_allowance(ctx) == 4              # 1.9, raised to the floor
+
+
+def test_non_english_post_uses_stricter_metered_bar(fixtures_dir, llm_responses):
+    import copy
+    pid = "1993456789012345604"
+    for lang, skipped in (("ja", True), ("en", False)):
+        resp = copy.deepcopy(llm_responses)
+        resp[pid]["triage"].update(p_note_needed=0.72, topic="other")
+        ctx = make_ctx(fixtures_dir, resp, overrides={"search": {"min_triage_p_for_metered": 0.70,
+                                                                 "min_triage_p_for_metered_non_en": 0.75},
+                                                      "feed": {"max_post_age_hours": 1e12, "max_post_age_hours_test": 1e12,
+                                                               "languages_test": ["en", "ja"]}})
+        orig = ctx.x.posts_eligible
+
+        def relabel(*a, _orig=orig, _lang=lang, **k):
+            r = _orig(*a, **k)
+            for item in r.get("data", []):
+                if item.get("id") == pid:
+                    item["lang"] = _lang
+            return r
+
+        ctx.x.posts_eligible = relabel
+        s = run_once(ctx)
+        out = [o for o in s["outcomes"] if o["post_id"] == pid][0]
+        assert out["reason"].startswith("low_p_thin_free_evidence") is skipped, (lang, out["reason"])
+        if not skipped:
+            continue
+        assert out.get("lang") == "ja" and "age_h" in out
+
+
+def test_research_priority_prefers_fresh_widely_seen_posts(fixtures_dir, llm_responses):
+    from datetime import datetime, timedelta, timezone
+    from cnwriter.models import Post, PostWithContext, Triage
+    import cnwriter.pipeline as pl
+
+    ctx = make_ctx(fixtures_dir, llm_responses)
+    now = datetime.now(timezone.utc)
+
+    def pw(hours, imp):
+        return PostWithContext(post=Post(post_id="1", text="x", created_at=now - timedelta(hours=hours),
+                                         metrics={"impression_count": imp}))
+
+    t = Triage.model_validate(llm_responses["1993456789012345601"]["triage"])
+    fresh_big, stale_small = pl.research_priority(ctx, pw(2, 10 ** 6), t), pl.research_priority(ctx, pw(20, 100), t)
+    assert fresh_big > t.p_note_needed > stale_small
+    assert fresh_big - t.p_note_needed <= 0.031 and t.p_note_needed - stale_small <= 0.131
+
+
+def test_x_not_authorized_for_post_is_not_retried(fixtures_dir, llm_responses):
+    from cnwriter.xapi import XApiError
+
+    ctx = make_ctx(fixtures_dir, llm_responses, dry_run=False)
+    body = '{"detail":"Failed to create a note. Not authorized to write note for this post.","status":403}'
+
+    def refuse(post_id, text, tags, test_mode):
+        raise XApiError(403, body, "/2/notes")
+
+    ctx.x.create_note = refuse
+    s = run_once(ctx)
+    assert s["submitted"] == 0 and not s.get("stopped")
+    assert ctx.store.post_status("1993456789012345601")["reason"] == "x_not_authorized_for_post"
+    s2 = run_once(ctx)
+    again = [o for o in s2["outcomes"] if o["post_id"] == "1993456789012345601"]
+    assert again and again[0]["reason"] == "seen:skipped"
+
+
+def test_risky_topic_keeps_higher_metered_bar(fixtures_dir, llm_responses):
+    # 2026-12-03: p=0.72 clears the general 0.70 bar, but a risky topic (us_politics) needs 0.75
+    import copy
+    pid = "1993456789012345604"
+    for topic, skipped in (("us_politics", True), ("other", False)):
+        resp = copy.deepcopy(llm_responses)
+        resp[pid]["triage"].update(p_note_needed=0.72, topic=topic)
+        ctx = make_ctx(fixtures_dir, resp, overrides={"search": {"min_triage_p_for_metered": 0.70,
+                                                                 "min_triage_p_for_metered_risky": 0.75}})
+        s = run_once(ctx)
+        out = [o for o in s["outcomes"] if o["post_id"] == pid][0]
+        assert out["reason"].startswith("low_p_thin_free_evidence") is skipped, (topic, out["reason"])
+
+
+def test_multillm_stage_order():
+    from cnwriter.llm import MultiLLM
+
+    class P:
+        def __init__(self, name):
+            self.name, self.usage_log, self.vision = name, [], False
+
+        def complete_json(self, stage, system, user, image_urls=None):
+            return {"by": self.name}
+
+    m = MultiLLM([P("a"), P("b"), P("c")], stage_order={"triage": ["c"], "draft": ["b", "a"]})
+    assert m.complete_json("triage", "", "")["by"] == "c"
+    assert m.complete_json("draft", "", "")["by"] == "b"
+    assert m.complete_json("verify", "", "")["by"] == "a"     # no order given: chain order
+
+
+def test_shadow_chain_logs_and_never_submits(fixtures_dir, llm_responses, tmp_path):
+    import json as _json
+    from cnwriter.llm import FakeLLM
+
+    ctx = make_ctx(fixtures_dir, llm_responses, dry_run=False, overrides={"search": {"min_triage_p_for_metered": 0.0}})
+    ctx.cfg.setdefault("paths", {})["log_dir"] = str(tmp_path)
+    shadow_calls = []
+
+    def shadow_responder(stage, user):
+        shadow_calls.append(stage)
+        for pid, by_stage in llm_responses.items():
+            if f"Post ID: {pid}" in user:
+                return by_stage[stage]
+        return {"note": "Shortened note body."}
+
+    ctx.shadow_llm = FakeLLM(shadow_responder)
+    s = run_once(ctx)
+    assert s["submitted"] == 1 and len(ctx.x.created) == 1          # only the live chain submits
+    assert s["shadow"]["draft"] >= 1 and s["shadow"]["triage"] >= 1
+    recs = [_json.loads(x) for x in (tmp_path / next(p.name for p in tmp_path.iterdir()
+                                                     if p.name.startswith("shadow-"))).read_text().splitlines()]
+    kinds = {r["kind"] for r in recs}
+    assert kinds == {"triage", "draft"}
+    good = [r for r in recs if r["kind"] == "draft" and r["post_id"] == "1993456789012345601"][0]
+    assert good["live"]["reason"] == "ok" and good["shadow_reason"] == "ok" and good["shadow_text"]
+    assert "draft" in shadow_calls and "triage" in shadow_calls

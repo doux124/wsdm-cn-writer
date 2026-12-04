@@ -24,7 +24,7 @@ import requests
 from .budget import Budget, BudgetExceeded, Quota, QuotaExhausted
 from .store import Store
 
-CHARS_PER_TOKEN = 3.5
+CHARS_PER_TOKEN = 3.0  # conservative: under-estimating made Groq reject a request as too large
 IMAGE_TOKENS = 600  # rough per-image input cost, for rate limiting and budgeting
 
 
@@ -41,7 +41,10 @@ def extract_json(text: str) -> Dict[str, Any]:
     if not text:
         raise LLMError("empty LLM response")
     text = text.strip()
-    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
+    # reasoning blocks: <think>..</think> (Qwen), <thought>..</thought> (Gemma 4 on the Gemini API)
+    text = re.sub(r"<(think|thought)>.*?</\1>", "", text, flags=re.S).strip()
+    if re.match(r"<(think|thought)>", text):  # unclosed: output was cut inside the reasoning
+        raise LLMError("LLM output truncated inside its reasoning block (raise max_output_tokens)")
     fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.S)
     if fence:
         text = fence.group(1)
@@ -149,9 +152,14 @@ class ChatLLM:
         self.system_role = profile.get("system_role", True)  # some Gemma endpoints reject system messages
         self.extra_body = profile.get("extra_body") or {}
         self.temperature = float(llm_cfg.get("temperature", 0.2))
-        self.max_tokens = llm_cfg.get("max_output_tokens", {})
-        self.timeout_s = int(llm_cfg.get("timeout_s", 120))
-        self.retries = int(llm_cfg.get("retries", 1))
+        self.max_tokens = {**llm_cfg.get("max_output_tokens", {}), **(profile.get("max_output_tokens") or {})}
+        if "openrouter.ai" in self.base_url and self.billing == "free":
+            bad = [m for m in self.models.values() if not str(m).endswith(":free")]
+            if bad:  # $0 rule: on OpenRouter only ":free" variants are guaranteed to cost nothing
+                raise RuntimeError(f"{self.name}: refusing non-free OpenRouter models {bad}")
+        self.timeout_s = int(profile.get("timeout_s", llm_cfg.get("timeout_s", 120)))
+        self.retries = int(profile.get("retries", llm_cfg.get("retries", 1)))
+        self.backoff_s = float(profile.get("backoff_s", llm_cfg.get("backoff_s", 2)))
         self.budget = budget
         lim = profile.get("limits") or {}
         self.limiter = RateLimiter(lim.get("rpm"), lim.get("tpm"), float(lim.get("max_wait_s", 120)))
@@ -211,7 +219,7 @@ class ChatLLM:
                 self.quota.take(1)  # raises QuotaExhausted -> MultiLLM falls back
             if self.token_quota and self.token_quota.remaining() < est_tokens + max_tokens:
                 raise QuotaExhausted(f"daily token quota exhausted for {self.name}")
-            self.limiter.acquire(est_tokens)
+            self.limiter.acquire(est_tokens + max_tokens)
             est_usd = est_tokens * self.price_in + 3 * max_tokens * self.price_out
             reserved = self.budget.reserve(self.category, est_usd) if (self.budget and est_usd > 0) else 0.0
             actual = 0.0
@@ -222,6 +230,8 @@ class ChatLLM:
                     json=body, timeout=self.timeout_s)
                 if resp.status_code == 429:
                     raise RateLimited(f"{self.name} HTTP 429: {resp.text[:200]}")
+                if resp.status_code in (500, 502, 503, 504):
+                    raise LLMError(f"{self.name} HTTP {resp.status_code} (overloaded): {resp.text[:120]}")
                 if resp.status_code >= 400:
                     raise LLMError(f"{self.name} HTTP {resp.status_code}: {resp.text[:300]}")
                 data = resp.json()
@@ -239,7 +249,9 @@ class ChatLLM:
                 raise
             except (LLMError, requests.RequestException, ValueError) as e:
                 last_err = e
-                time.sleep(1.5 * (attempt + 1))
+                if attempt < self.retries:
+                    # free tiers often answer 503 "high demand": back off before retrying
+                    time.sleep(self.backoff_s * (attempt + 1))
             finally:
                 if self.budget and reserved:
                     self.budget.settle(self.category, reserved, actual, f"{stage}:{self.name}:{model}")
@@ -257,26 +269,53 @@ class MultiLLM:
     (<=50B total parameters) during official scoring, so falling back never breaks bonus eligibility.
     """
 
-    def __init__(self, providers: List[Any]):
+    def __init__(self, providers: List[Any], trip_after: int = 2, cooldown_s: float = 900.0,
+                 stage_order: Optional[Dict[str, List[str]]] = None):
         if not providers:
             raise RuntimeError("no LLM providers configured (missing API keys?)")
         self.providers = providers
+        # 2026-12-04: optional per-stage provider order (e.g. the high-volume model for triage, the strongest
+        # model for draft and verify). Providers not named for a stage keep their chain order after the named ones.
+        self.stage_order = stage_order or {}
+        # circuit breaker: a provider that fails `trip_after` times in a row is skipped for `cooldown_s`
+        self.trip_after = trip_after
+        self.cooldown_s = cooldown_s
+        self._fails: Dict[str, int] = {}
+        self._down_until: Dict[str, float] = {}
+        self._lock = threading.Lock()
         self.vision = getattr(providers[0], "vision", False)
         self.usage_log: List[Dict[str, Any]] = []
         self.fallback_log: List[str] = []
 
+    def _ordered(self, stage: str) -> List[Any]:
+        want = self.stage_order.get(stage) or []
+        rank = {n: i for i, n in enumerate(want)}
+        return sorted(self.providers, key=lambda p: (rank.get(getattr(p, "name", "?"), len(want)),
+                                                     self.providers.index(p)))
+
     def complete_json(self, stage: str, system: str, user: str, image_urls: Optional[List[str]] = None) -> Dict[str, Any]:
         errors = []
-        for p in self.providers:
+        for p in self._ordered(stage):
+            name = getattr(p, "name", "?")
+            with self._lock:
+                if self._down_until.get(name, 0) > time.monotonic():
+                    errors.append(f"{name}: circuit open")
+                    continue
             try:
                 out = p.complete_json(stage, system, user, image_urls)
                 self.usage_log.extend(getattr(p, "usage_log", [])[-1:])
+                with self._lock:
+                    self._fails[name] = 0
                 return out
             except BudgetExceeded:
                 raise
             except (RateLimited, QuotaExhausted, LLMError) as e:
-                errors.append(f"{getattr(p, 'name', '?')}: {e}")
+                errors.append(f"{name}: {e}")
                 self.fallback_log.append(errors[-1][:200])
+                with self._lock:
+                    self._fails[name] = self._fails.get(name, 0) + 1
+                    if isinstance(e, QuotaExhausted) or self._fails[name] >= self.trip_after:
+                        self._down_until[name] = time.monotonic() + self.cooldown_s
                 continue
         raise QuotaExhausted("all LLM providers unavailable: " + " | ".join(e[:120] for e in errors))
 

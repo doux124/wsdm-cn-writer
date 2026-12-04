@@ -95,7 +95,15 @@ def counted_length(text: str) -> int:
     We conservatively count each URL as 1 character (X's own collaborative generator does this).
     """
     n_urls = len(_HTTP_URL_RE.findall(text))
-    return len(strip_urls(text).strip()) + n_urls
+    return sum(_char_weight(c) for c in strip_urls(text).strip()) + n_urls
+
+
+def _char_weight(ch: str) -> int:
+    """twitter-text weighting: Latin, Greek, Cyrillic etc. count 1; CJK and most other scripts count 2."""
+    o = ord(ch)
+    if o <= 0x10FF or 0x2000 <= o <= 0x200D or 0x2010 <= o <= 0x201F or 0x2032 <= o <= 0x2037:
+        return 1
+    return 2
 
 
 def domain_of(url: str) -> str:

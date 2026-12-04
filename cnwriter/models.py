@@ -39,6 +39,8 @@ class Post(BaseModel):
     possibly_sensitive: bool = False
     media: List[Media] = Field(default_factory=list)
     urls: List[str] = Field(default_factory=list)
+    # public_metrics from the feed (free): impression_count, like_count, retweet_count, reply_count, ...
+    metrics: Dict[str, int] = Field(default_factory=dict)
 
 
 class PostWithContext(BaseModel):

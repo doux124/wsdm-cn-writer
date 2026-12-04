@@ -1,21 +1,25 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Template. deploy/install_launchd.sh fills __WRITER_DIR__ and __PYTHON__. Not installed by default. -->
+<!-- LIVE job (public notes on X). deploy/install_launchd.sh fills __WRITER_DIR__ and __PYTHON__.
+     Install ONLY after the user's explicit OK for live notes. Updated 2026-11-29 after admission. -->
 <plist version="1.0">
 <dict>
   <key>Label</key><string>com.cnwriter.writer</string>
   <key>WorkingDirectory</key><string>__WRITER_DIR__</string>
   <key>ProgramArguments</key>
   <array>
+    <string>/usr/bin/lockf</string><string>-t</string><string>0</string><string>__WRITER_DIR__/state/run.lock</string>
     <string>/usr/bin/nice</string><string>-n</string><string>10</string>
     <string>__PYTHON__</string><string>-m</string><string>cnwriter</string><string>run</string>
-    <string>--max-posts</string><string>40</string>
+    <!-- explicit live flag (TEST_MODE in .env stays true). Grok profile until 11 Dec; pick the scoring model 9-11 Dec -->
+    <string>--live</string><string>--profile</string><string>test_grok_credits</string>
+    <string>--max-posts</string><string>60</string>
   </array>
-  <!-- every hour; launchd runs a missed job once after the Mac wakes -->
-  <key>StartInterval</key><integer>3600</integer>
+  <!-- every hour; a run stops before any LLM call once X's daily writing limit is used; lockf skips overlaps -->
+  <key>StartInterval</key><integer>1200</integer>
   <key>RunAtLoad</key><false/>
-  <key>ProcessType</key><string>Background</string>
-  <key>LowPriorityIO</key><true/>
+  <!-- Standard, not Background: Background jobs were starved under Low Power Mode plus heavy load (2026-11-27) -->
+  <key>ProcessType</key><string>Standard</string>
   <key>StandardOutPath</key><string>__WRITER_DIR__/logs/launchd.out.log</string>
   <key>StandardErrorPath</key><string>__WRITER_DIR__/logs/launchd.err.log</string>
 </dict>

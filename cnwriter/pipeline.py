@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -45,6 +46,10 @@ class RunContext:
     run_id: str = field(default_factory=lambda: datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:6])
     today: str = field(default_factory=lambda: datetime.now(timezone.utc).strftime("%Y-%m-%d"))
     exemplars: List[str] = field(default_factory=list)
+    # 2026-12-04: optional SHADOW chain (the open-weight bonus chain while Grok writes the live notes). It sees
+    # the same posts and evidence after the run's submissions, never submits, and logs to shadow-<day>.jsonl.
+    shadow_llm: Any = None
+    shadow_queue: List[tuple] = field(default_factory=list)
 
 
 # ---- quota ----------------------------------------------------------------------------------------
@@ -82,7 +87,52 @@ def remaining_quota(ctx: RunContext) -> int:
     used_local = ctx.store.notes_today(ctx.test_mode, include_dry_run=False)
     used_api = None if ctx.dry_run else notes_written_today_api(ctx)
     used = max(used_local, used_api or 0)
-    return max(0, min(daily - used, int(lim("limits.per_run_note_cap", 12))))
+    per_run = lim("limits.per_run_note_cap_test", None) if ctx.test_mode else None
+    return max(0, min(daily - used, int(per_run or lim("limits.per_run_note_cap", 5))))
+
+
+def metered_run_allowance(ctx: RunContext) -> Optional[int]:
+    """Live mode: share today's metered search ration over the hourly runs left in the UTC day.
+
+    2026-11-29: the first live run used the whole day's ration by 09:00 SGT, so later runs could not
+    research the posts that arrived during the day (notes written 1-6 h after a post do best). Only
+    a fraction of hourly runs happen (the Mac sleeps), so the share is ration / (hours left x awake
+    fraction). Unused ration rolls forward within the day, so late runs may spend more.
+    """
+    g = ctx.cfg.get_path
+    s = ctx.search
+    if ctx.test_mode or not g("search.spread_live", True) or not hasattr(s, "metered_left_today"):
+        return None
+    left = s.metered_left_today()
+    if left == float("inf"):
+        return None
+    now = datetime.now(timezone.utc)
+    hours_left = 24.0 - (now.hour + now.minute / 60.0)
+    # 2026-12-04: runs every 20 min (3 an hour), so each run gets a third of the old hourly share
+    runs_left = max(1.0, hours_left * float(g("search.runs_per_hour", 1)) * float(g("search.spread_awake_fraction", 0.5)))
+    floor = int(g("search.metered_per_run_live_min", 4))
+    return max(0, min(int(left), max(floor, math.ceil(left / runs_left))))
+
+
+def post_age_h(p: PostWithContext) -> float:
+    ts = p.post.created_at.timestamp() if p.post.created_at else snowflake_ms(p.post.post_id) / 1000
+    return max(0.0, (datetime.now(timezone.utc).timestamp() - ts) / 3600)
+
+
+def research_priority(ctx: RunContext, p: PostWithContext, t: Triage) -> float:
+    """Order for spending research: triage p, nudged towards fresh, widely seen posts (2026-12-04).
+
+    Organisers' tips: notes on posts under ~8 h old and on posts with engagement get more ratings, so they
+    reach Helpful more often. The nudges are small next to p, which stays the main signal.
+    """
+    g = ctx.cfg.get_path
+    prio = t.p_note_needed
+    imp = p.post.metrics.get("impression_count")
+    if imp is not None:
+        centre = float(g("feed.priority_engagement_centre", 5.0))   # 100K views (feed median ~200K, 4 Dec)
+        prio += float(g("feed.priority_engagement_weight", 0.03)) * max(-2.0, min(2.0, math.log10(imp + 1) - centre))
+    prio -= float(g("feed.priority_age_per_h", 0.005)) * max(0.0, post_age_h(p) - 6.0)
+    return prio
 
 
 # ---- stages ---------------------------------------------------------------------------------------
@@ -92,15 +142,19 @@ def prefilter(ctx: RunContext, p: PostWithContext, noted: set) -> Optional[str]:
     if p.post.post_id in noted:
         return "already_noted"
     st = ctx.store.post_status(p.post.post_id)
-    if st and st["decision"] in ("submitted", "skipped", "refused", "dry_run"):
+    seen = ("submitted", "skipped", "refused") + (("dry_run",) if ctx.dry_run else ())
+    if st and st["decision"] in seen:
         return f"seen:{st['decision']}"
+    if (st and st["decision"] == "recheck" and st.get("reason") != "no_search_quota"
+            and int(st.get("attempts") or 0) >= 3):  # waiting for search quota does not use up retries
+        return "seen:recheck_limit"
     if g("feed.skip_possibly_sensitive", True) and (
             p.post.possibly_sensitive or (p.quoted_post and p.quoted_post.possibly_sensitive)):
         return "possibly_sensitive"
-    langs = g("feed.languages", ["en"]) or []
+    langs = (g("feed.languages_test", []) if ctx.test_mode else g("feed.languages", ["en"])) or []
     if langs and p.post.lang and p.post.lang not in langs and p.post.lang not in ("und", "zxx", "qme", "qam"):
         return f"lang:{p.post.lang}"
-    max_age = float(g("feed.max_post_age_hours", 72))
+    max_age = float(g("feed.max_post_age_hours_test", 96) if ctx.test_mode else g("feed.max_post_age_hours", 48))
     try:
         age_h = (time.time() * 1000 - snowflake_ms(p.post.post_id)) / 3.6e6
         if age_h > max_age:
@@ -165,36 +219,69 @@ def _rank_results(ctx: RunContext, results: List[SearchResult]) -> List[SearchRe
             base += 2.0
         if d.endswith(".gov") or d.endswith(".mil") or d.endswith(".edu"):
             base += 1.5
-        if r.provider == "wikipedia":
-            base -= 0.5
+        if r.provider == "wikipedia" or d.endswith("wikipedia.org"):
+            base -= 1.0  # background only: often off-topic for breaking claims
         base -= 0.15 * r.rank
         scored.append((base, r))
     scored.sort(key=lambda x: -x[0])
     return [r for _, r in scored]
 
 
-def research(ctx: RunContext, p: PostWithContext, t: Triage) -> List[Evidence]:
+def research(ctx: RunContext, p: PostWithContext, t: Triage) -> tuple[List[Evidence], str]:
+    """Free sources first, metered search only when still thin. Returns (evidence, metered_status).
+
+    metered_status: "not_needed" (free sources were enough), "used", "quota" (wanted, but no metered
+    allowance left this run or day) or "low_p" (wanted, but triage p is below search.min_triage_p_for_metered).
+    With "quota" or "low_p" and only thin free results, no evidence is returned, so the post is deferred
+    or skipped instead of being drafted (and refused for good) on off-topic Wikipedia pages (2026-11-29).
+    """
     g = ctx.cfg.get_path
     n_q = int(g("search.queries_per_post", 3))
     n_r = int(g("search.results_per_query", 6))
     results: List[SearchResult] = []
     queries = t.search_queries[:n_q] or ([t.main_claim] if t.main_claim else [])
     # 1) unmetered free sources for every query (Wikipedia, GDELT news, Fact Check Tools)
+    lang = (p.post.lang or "en").lower()
     for q in queries:
-        results += ctx.search.search_free(q, n_r)
+        results += ctx.search.search_free(q, n_r, lang=lang)
     if t.main_claim:
-        results += ctx.search.search_factchecks(t.main_claim[:200], 4)
-    # 2) metered free tiers (Serper one-time 2,500, Tavily 1,000/month) only when still thin
-    min_cands = int(g("search.min_candidates_before_metered", 4))
-    for q in queries[: int(g("search.metered_queries_per_post", 1))]:
-        if len(_rank_results(ctx, results)) >= min_cands:
-            break
-        results += ctx.search.search_metered(q, n_r)
+        results += ctx.search.search_factchecks(t.main_claim[:200], 4, lang=lang)
     # Requesters' suggested links that are not X posts (X post reads cost money and need pay-per-use).
     for s in p.note_request_suggestions:
         link = s.get("source_link") or s.get("url")
         if link and "x.com/" not in link and "twitter.com/" not in link:
             results.append(SearchResult(url=link, title="(suggested by note requester)", provider="suggestion", rank=3))
+
+    # 2) metered free tiers (Serper one-time 2,500, Tavily 1,000/month) only when still thin, and only for
+    #    posts triage rates likely enough to need a note (every submitted note so far had p >= 0.7).
+    min_cands = int(g("search.min_candidates_before_metered", 4))
+
+    def enough() -> bool:
+        # Wikipedia hits are often off-topic: only news/web/fact-check results count as "enough"
+        # (requester suggestions are unverified, so they do not count either; it matches the old order)
+        return len([r for r in _rank_results(ctx, results) if r.provider not in ("wikipedia", "suggestion")]) >= min_cands
+
+    status = "not_needed"
+    if not enough():
+        bar = float(g("search.min_triage_p_for_metered", 0.0))
+        if t.topic in (g("gates.risky_topics", []) or []):
+            bar = max(bar, float(g("search.min_triage_p_for_metered_risky", bar)))
+        if lang != "en":  # 2026-12-04: other languages are new in live mode, so they start at the stricter bar
+            bar = max(bar, float(g("search.min_triage_p_for_metered_non_en", bar)))
+        if t.p_note_needed < bar:
+            status = "low_p"
+        else:
+            for q in queries[: int(g("search.metered_queries_per_post", 1))]:
+                if enough():
+                    break
+                avail = getattr(ctx.search, "metered_available", None)
+                if avail is not None and not avail():
+                    status = "quota" if status == "not_needed" else status
+                    break
+                results += ctx.search.search_metered(q, n_r)
+                status = "used"
+    if status in ("quota", "low_p") and not any(r.provider in ("factcheck", "suggestion") for r in results):
+        return [], status
 
     ranked = _rank_results(ctx, results)
     max_pages = int(g("fetch.max_pages_per_post", 5))
@@ -219,7 +306,7 @@ def research(ctx: RunContext, p: PostWithContext, t: Triage) -> List[Evidence]:
             from_suggestion=r.provider == "suggestion"))
         if len(evidence) >= max_pages:
             break
-    return evidence
+    return evidence, status
 
 
 _X_STATUS_RE = __import__("re").compile(r"(?:twitter\.com|x\.com)/(\w+)/status(?:es)?/(\d+)")
@@ -326,8 +413,8 @@ def build_candidate(ctx: RunContext, p: PostWithContext, t: Triage, d: Draft,
     g = ctx.cfg.get_path
     target = int(g("gates.target_chars", 250))
     if d.decision != "WRITE NOTE":
-        return None, f"draft:{d.decision}"
-    if d.confidence < float(g("gates.min_draft_confidence", 0.65)):
+        return None, f"draft:{d.decision}:{d.rationale[:160]}"
+    if d.confidence < float(gate(ctx, "min_draft_confidence", 0.65)):
         return None, f"low_draft_confidence:{d.confidence:.2f}"
     if not d.misleading_tags:
         return None, "no_tags"
@@ -350,8 +437,11 @@ def build_candidate(ctx: RunContext, p: PostWithContext, t: Triage, d: Draft,
     body = normalise_body(d.note_body)
     urls = [e.final_url or e.url for e in cited]
     ok, problems = lint_note(body, urls, target)
-    if any(pr.startswith(("too_long", "over_target")) for pr in problems):
-        raw = ctx.llm.complete_json("draft", prompts.SYSTEM, prompts.shorten_prompt(body, target - 15))
+    for _ in range(2):
+        if not any(pr.startswith(("too_long", "over_target")) for pr in problems):
+            break
+        raw = ctx.llm.complete_json("draft", prompts.SYSTEM,
+                                    prompts.shorten_prompt(body, target - 20, counted_length(assemble_note(body, urls))))
         body = normalise_body(str(raw.get("note", body)))
         ok, problems = lint_note(body, urls, target)
     if not ok:
@@ -360,18 +450,30 @@ def build_candidate(ctx: RunContext, p: PostWithContext, t: Triage, d: Draft,
     v = verify(ctx, p, body, cited)
     if not v.supported:
         return None, "verify:unsupported"
+    soft = bool(gate(ctx, "soft_verifier", False))
+    penalty = 0.0
     if not v.addresses_main_claim:
-        return None, "verify:misses_main_claim"
+        if not soft:
+            return None, "verify:misses_main_claim"
+        penalty += float(gate(ctx, "soft_verifier_penalty", 0.12))
     if v.opinion_or_speculation:
         return None, "verify:opinion_or_speculation"
     if v.post_is_opinion_satire_or_joke:
-        return None, "verify:post_is_opinion_or_satire"
+        if not soft:
+            return None, "verify:post_is_opinion_or_satire"
+        penalty += float(gate(ctx, "soft_verifier_penalty", 0.12))
     if v.harassment_risk:
         return None, "verify:harassment_risk"
     if not v.note_needed:
         return None, "verify:note_not_needed"  # mining: #1 Not Helpful reason on AI notes
-    if v.p_helpful < float(g("gates.min_verifier_p", 0.6)):
+    if v.p_helpful < float(gate(ctx, "min_verifier_p", 0.6)):
         return None, f"verify:low_p:{v.p_helpful:.2f}"
+
+    # 2026-11-29 (going live): refuse notes whose ONLY sources are video/social/blog hosts. The live dry run
+    # drafted a note citing just a YouTube Short; raters tend to mark such sourcing Not Helpful (CRNH lowers WL).
+    weak = gate(ctx, "weak_source_domains", []) or []
+    if weak and urls and all(any(domain_of(u) == w or domain_of(u).endswith("." + w) for w in weak) for u in urls):
+        return None, "weak_sources_only"
 
     # Every cited URL must return 200 right now (X's UrlValidity check). X posts we read through the
     # API are exempt: x.com serves a JS shell to plain HTTP clients, and X checks its own links.
@@ -387,10 +489,11 @@ def build_candidate(ctx: RunContext, p: PostWithContext, t: Triage, d: Draft,
         cos = ctx.x.evaluate_note(p.post.post_id, text)
     except XApiError as e:
         log.warning("evaluate_note failed for %s: %s", p.post.post_id, e)
-    if cos is not None and cos < float(g("gates.min_claim_opinion_score", 0.0)):
+    if cos is not None and cos < float(gate(ctx, "min_claim_opinion_score", 0.0)):
         return None, f"claim_opinion_low:{cos:.3f}"
 
     score = 0.35 * v.p_helpful + 0.25 * d.confidence + 0.15 * t.p_note_needed + 0.25 * (cos if cos is not None else 0.5)
+    score -= penalty
     if len({domain_of(u) for u in urls}) >= 2:
         score += 0.05  # mining: 2+ independent links cut the Not Helpful rate by more than half
     cand = Candidate(post_id=p.post.post_id, text=text, body=body, urls=urls, misleading_tags=d.misleading_tags,
@@ -398,12 +501,21 @@ def build_candidate(ctx: RunContext, p: PostWithContext, t: Triage, d: Draft,
                      triage_p=t.p_note_needed, score=round(score, 4),
                      checks={"lint": problems, "chars": counted_length(text), "demand": t.demand, "topic": t.topic,
                              "domains": [domain_of(u) for u in urls], "rationale": d.rationale})
-    min_score = float(g("gates.min_final_score", 0.55))
+    min_score = float(gate(ctx, "min_final_score", 0.55))
     if t.topic in (g("gates.risky_topics", []) or []):
         min_score += float(g("gates.risky_topic_extra", 0.10))  # mining: lowest CRH, highest CRNH topics
     if score < min_score:
         return None, f"low_final_score:{score:.2f}<{min_score:.2f}:{t.topic}"
     return cand, "ok"
+
+
+def gate(ctx: "RunContext", key: str, default: Any) -> Any:
+    """gates.<key>, overridden by gates_test.<key> in test mode."""
+    if ctx.test_mode:
+        v = ctx.cfg.get_path(f"gates_test.{key}")
+        if v is not None:
+            return v
+    return ctx.cfg.get_path(f"gates.{key}", default)
 
 
 def _safe_int(v: Any) -> int:
@@ -419,9 +531,11 @@ def fetch_feed(ctx: RunContext) -> List[PostWithContext]:
     g = ctx.cfg.get_path
     posts: List[PostWithContext] = []
     token = None
-    for _ in range(int(g("feed.max_pages", 2))):
+    pages = int(g("feed.max_pages_test", 10) if ctx.test_mode else g("feed.max_pages", 2))
+    selection = (g("feed.post_selection_test", "") if ctx.test_mode else g("feed.post_selection", "")) or ""
+    for _ in range(pages):
         resp = ctx.x.posts_eligible(test_mode=ctx.test_mode, max_results=int(g("feed.max_results", 100)),
-                                    pagination_token=token, post_selection=g("feed.post_selection", "") or "")
+                                    pagination_token=token, post_selection=selection)
         posts += parse_eligible_response(resp)
         token = (resp.get("meta") or {}).get("next_token")
         if not token:
@@ -432,12 +546,24 @@ def fetch_feed(ctx: RunContext) -> List[PostWithContext]:
 def process_post(ctx: RunContext, p: PostWithContext, t: Triage) -> PostOutcome:
     pid = p.post.post_id
     try:
-        evidence = research(ctx, p, t)
+        evidence, metered = research(ctx, p, t)
         if not evidence:
+            if metered == "quota":
+                # metered search was unavailable (daily ration or per-run allowance): retry in a later run (2026-11-27)
+                ctx.store.mark_post(pid, "research", "recheck", "no_search_quota")
+                return PostOutcome(post_id=pid, stage="research", decision="recheck", reason="no_search_quota")
+            if metered == "low_p":
+                # 2026-11-29: metered search is kept for posts triage rates likely to need a note
+                reason = f"low_p_thin_free_evidence:{t.p_note_needed:.2f}"
+                ctx.store.mark_post(pid, "research", "skipped", reason)
+                return PostOutcome(post_id=pid, stage="research", decision="skipped", reason=reason)
             ctx.store.mark_post(pid, "research", "refused", "no_citable_evidence")
             return PostOutcome(post_id=pid, stage="research", decision="refused", reason="no_citable_evidence")
         d = draft(ctx, p, t, evidence)
         cand, reason = build_candidate(ctx, p, t, d, evidence)
+        if ctx.shadow_llm is not None:
+            ctx.shadow_queue.append(("draft", p, t, evidence, {"reason": reason, "text": cand.text if cand else None,
+                                                               "score": cand.score if cand else None}))
         if cand is None:
             ctx.store.mark_post(pid, "gate", "refused", reason)
             return PostOutcome(post_id=pid, stage="gate", decision="refused", reason=reason)
@@ -468,11 +594,22 @@ def run_once(ctx: RunContext, max_posts: Optional[int] = None) -> Dict[str, Any]
         why = prefilter(ctx, p, noted)
         if why:
             summary["outcomes"].append({"post_id": p.post.post_id, "stage": "prefilter", "decision": "skipped", "reason": why})
-            if why in ("possibly_sensitive", "empty") or why.startswith(("lang:", "too_old")):
+            if why in ("possibly_sensitive", "empty") or why.startswith("lang:"):  # age is not persisted
                 ctx.store.mark_post(p.post.post_id, "prefilter", "skipped", why)
         else:
             fresh.append(p)
     fresh = fresh[: int(max_posts or g("limits.max_posts_per_run", 60))]
+    s = ctx.search
+    if fresh and hasattr(s, "metered_left_today") and s.metered_left_today() <= 0:
+        # 2026-11-27 (test), 2026-11-29 (live too): research needs metered search; triaging now would
+        # only spend LLM credits and defer every post.
+        summary["stopped"] = "no metered search quota left today"
+        _write_log(ctx, summary)
+        return summary
+    allowance = metered_run_allowance(ctx)
+    if allowance is not None and hasattr(s, "metered_per_run"):
+        s.metered_per_run = min(int(s.metered_per_run), allowance)
+        summary["metered_allowance"] = s.metered_per_run
 
     workers = max(1, int(g("limits.concurrency", 4)))
 
@@ -489,10 +626,12 @@ def run_once(ctx: RunContext, max_posts: Optional[int] = None) -> Dict[str, Any]
     try:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             for p, t, err in pool.map(_triage_one, fresh):
+                if ctx.shadow_llm is not None and t is not None:
+                    ctx.shadow_queue.append(("triage", p, t, None, None))
                 if err is not None:
                     summary["outcomes"].append({"post_id": p.post.post_id, "stage": "triage", "decision": "error",
                                                 "reason": err})
-                elif t.decision != "RESEARCH" or t.p_note_needed < float(g("gates.min_triage_p", 0.45)):
+                elif t.decision != "RESEARCH" or t.p_note_needed < float(gate(ctx, "min_triage_p", 0.45)):
                     reason = t.skip_reason or f"triage_p:{t.p_note_needed:.2f}"
                     ctx.store.mark_post(p.post.post_id, "triage", "skipped", reason)
                     summary["outcomes"].append({"post_id": p.post.post_id, "stage": "triage",
@@ -504,7 +643,8 @@ def run_once(ctx: RunContext, max_posts: Optional[int] = None) -> Dict[str, Any]
 
     # Stage 2: research the most promising (and freshest) posts first, in small parallel batches,
     # until there are enough candidates to fill the quota.
-    triaged.sort(key=lambda pt: (-round(pt[1].p_note_needed, 1), -int(pt[0].post.post_id)))
+    # exact p, not rounded: round(0.85, 1) == 0.8 tied the best tier (32% success) with 0.8 (6%) (2026-11-29)
+    triaged.sort(key=lambda pt: -research_priority(ctx, pt[0], pt[1]))
     candidates: List[Candidate] = []
     want = max(quota * 2, quota + 2)
     try:
@@ -513,11 +653,15 @@ def run_once(ctx: RunContext, max_posts: Optional[int] = None) -> Dict[str, Any]
                 if len(candidates) >= want or summary.get("stopped"):
                     break
                 batch = triaged[i:i + workers]
-                for out in pool.map(lambda pt: process_post(ctx, pt[0], pt[1]), batch):
+                for (p_, t), out in zip(batch, pool.map(lambda pt: process_post(ctx, pt[0], pt[1]), batch)):
                     if out.candidate:
                         candidates.append(out.candidate)
                     else:
-                        summary["outcomes"].append(out.model_dump(exclude={"candidate"}))
+                        rec = out.model_dump(exclude={"candidate"})
+                        # 2026-11-29: keep triage scores, to calibrate search.min_triage_p_for_metered
+                        rec.update(triage_p=t.p_note_needed, topic=t.topic, demand=t.demand,
+                                   lang=p_.post.lang, age_h=round(post_age_h(p_), 1), **p_.post.metrics)
+                        summary["outcomes"].append(rec)
     except (BudgetExceeded, QuotaExhausted) as e:
         summary["stopped"] = f"budget/quota: {e}"
 
@@ -548,6 +692,9 @@ def run_once(ctx: RunContext, max_posts: Optional[int] = None) -> Dict[str, Any]
                 rec.update(decision="error", reason=str(e)[:300])
                 if e.is_duplicate:
                     ctx.store.mark_post(c.post_id, "submit", "skipped", "duplicate")
+                elif e.is_not_authorized_for_post:
+                    # permanent: don't research and draft this post again every hour; try the next candidate
+                    ctx.store.mark_post(c.post_id, "submit", "skipped", "x_not_authorized_for_post")
                 elif e.is_writing_limit or e.is_rate_limited:
                     summary["stopped"] = "writing limit / rate limit hit"
                     summary["outcomes"].append(rec)
@@ -556,11 +703,57 @@ def run_once(ctx: RunContext, max_posts: Optional[int] = None) -> Dict[str, Any]
 
     summary["submitted"] = submitted
     summary["candidates"] = len(candidates)
+    if ctx.shadow_llm is not None and ctx.shadow_queue:
+        summary["shadow"] = run_shadow(ctx, float(g("shadow.time_budget_s", 300)))
     summary["spend_today"] = ctx.store.spend_today()
     summary["spend_run"] = round(ctx.store.spend_run(ctx.run_id), 4)
     summary["seconds"] = round(time.time() - t0, 1)
     _write_log(ctx, summary)
     return summary
+
+
+def run_shadow(ctx: RunContext, budget_s: float) -> Dict[str, Any]:
+    """Re-run triage and draft+checks with the shadow chain on this run's posts; log, never submit.
+
+    Draft items go first (they carry the evidence the live run paid for), then triage items. Stops when the
+    time budget is used up, so a slow free tier never holds up the next scheduled run for long.
+    """
+    import dataclasses
+    from .llm import RateLimited
+
+    sctx = dataclasses.replace(ctx, llm=ctx.shadow_llm, shadow_llm=None, shadow_queue=[], dry_run=True)
+    items = sorted(ctx.shadow_queue, key=lambda it: 0 if it[0] == "draft" else 1)
+    ctx.shadow_queue = []
+    t_end = time.time() + budget_s
+    done = {"draft": 0, "triage": 0, "error": 0, "skipped_time": 0}
+    log_dir = ctx.cfg.resolve_path("log_dir")
+    log_dir.mkdir(parents=True, exist_ok=True)
+    with open(Path(log_dir) / f"shadow-{utc_day()}.jsonl", "a") as fh:
+        for kind, p, t, evidence, live in items:
+            if time.time() > t_end:
+                done["skipped_time"] += 1
+                continue
+            rec: Dict[str, Any] = {"ts": time.time(), "run_id": ctx.run_id, "kind": kind, "post_id": p.post.post_id,
+                                   "lang": p.post.lang, "live_topic": t.topic, "live_p": t.p_note_needed,
+                                   "live_decision": t.decision}
+            n_log = len(getattr(ctx.shadow_llm, "usage_log", []))
+            try:
+                if kind == "triage":
+                    st = triage(sctx, p)
+                    rec.update(shadow_decision=st.decision, shadow_p=st.p_note_needed, shadow_topic=st.topic)
+                else:
+                    d = draft(sctx, p, t, evidence)
+                    cand, reason = build_candidate(sctx, p, t, d, evidence)
+                    rec.update(live=live, shadow_reason=reason, shadow_text=cand.text if cand else None,
+                               shadow_score=cand.score if cand else None,
+                               shadow_cos=cand.claim_opinion_score if cand else None)
+                done[kind] += 1
+            except (BudgetExceeded, QuotaExhausted, RateLimited, Exception) as e:  # noqa: BLE001 - shadow only
+                rec["error"] = str(e)[:300]
+                done["error"] += 1
+            rec["providers"] = [u.get("provider") for u in getattr(ctx.shadow_llm, "usage_log", [])[n_log:]]
+            fh.write(json.dumps(rec, default=str) + "\n")
+    return done
 
 
 def _write_log(ctx: RunContext, summary: Dict[str, Any]) -> None:

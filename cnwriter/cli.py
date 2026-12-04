@@ -4,6 +4,7 @@
   python -m cnwriter run --dry-run                  # real feed + LLM + search, nothing submitted
   python -m cnwriter run                            # submits (test mode unless TEST_MODE=false)
   python -m cnwriter scores                         # test-mode evaluator scores vs admission bar
+  python -m cnwriter scores --live [--verbose]      # live notes and their rating status
   python -m cnwriter status                         # today's spend and notes from the local ledger
 """
 
@@ -54,13 +55,12 @@ def cmd_run(args) -> int:
     test_mode = env_flag("TEST_MODE", True) if args.live is None else not args.live
     dry_run = args.dry_run or args.offline
     db_path = cfg.resolve_path("state_db")
-    if dry_run:
-        db_path = db_path.with_name(db_path.stem + ("-offline" if args.offline else "-dryrun") + db_path.suffix)
+    # dry runs share the main DB so free-tier quota counters (e.g. Serper's one-time 2,500) carry over
     store = Store(":memory:" if args.offline else db_path)
     caps = dict(cfg.get("budget", {}))
     ctx_kwargs = dict(cfg=cfg, store=store, test_mode=test_mode, dry_run=dry_run)
     if args.offline:
-        cfg.setdefault("feed", {})["max_post_age_hours"] = 1e12  # fixture post IDs are fixed, so never "too old"
+        cfg.setdefault("feed", {}).update(max_post_age_hours=1e12, max_post_age_hours_test=1e12)  # fixed fixture IDs
         x, llm, search, fetcher = _offline_components(cfg)
         budget = Budget(store, caps, "offline")
     else:
@@ -77,14 +77,27 @@ def cmd_run(args) -> int:
                 print(f"  (skipping LLM provider {name}: {prof.get('api_key_env')} not set)")
                 continue
             providers.append(ChatLLM(prof, cfg.get("llm", {}), budget, store, name=name))
-        llm = MultiLLM(providers)
-        search = SearchClient(cfg.get("search", {}), budget, store)
+        llm = MultiLLM(providers, stage_order=cfg.get_path(f"chain_stage_order.{cfg.profile_name}", None))
+        search_cfg = dict(cfg.get("search", {}))
+        if test_mode and search_cfg.get("quotas_test"):
+            search_cfg["quotas"] = search_cfg["quotas_test"]  # larger daily rations until admission
+        search = SearchClient(search_cfg, budget, store)
         fetcher = Fetcher(int(cfg.get_path("fetch.timeout_s", 15)), int(cfg.get_path("fetch.max_chars_per_page", 5000)))
     ctx = RunContext(x=x, llm=llm, search=search, fetcher=fetcher, budget=budget, **ctx_kwargs)
     budget.run_id = ctx.run_id
+    # 2026-12-04: shadow chain (live runs only) - the open-weight bonus chain re-judges this run's posts and
+    # evidence after submission and logs to shadow-<day>.jsonl; it never submits.
+    shadow_name = cfg.get_path("shadow.chain") if cfg.get_path("shadow.enabled", False) else None
+    if shadow_name and not args.offline and not test_mode and shadow_name != cfg.profile_name:
+        from .llm import ChatLLM, MultiLLM
+        names = (cfg.get("chains") or {}).get(shadow_name) or []
+        sp = [ChatLLM(cfg.get("profiles", {})[n], cfg.get("llm", {}), budget, store, name=n)
+              for n in names if os.getenv(cfg.get("profiles", {})[n].get("api_key_env", ""))]
+        if sp:
+            ctx.shadow_llm = MultiLLM(sp, stage_order=cfg.get_path(f"chain_stage_order.{shadow_name}", None))
     ex_path = ROOT / "cnwriter" / "exemplars.json"
     if ex_path.exists():
-        ctx.exemplars = json.loads(ex_path.read_text())[:6]
+        ctx.exemplars = json.loads(ex_path.read_text())[:3]
     print(f"cnwriter run {ctx.run_id}: profile={cfg.profile_name} test_mode={test_mode} dry_run={dry_run} "
           f"offline={args.offline}")
     summary = run_once(ctx, max_posts=args.max_posts)
@@ -103,9 +116,31 @@ def _print_summary(s: Dict[str, Any]) -> None:
     print("SUMMARY " + json.dumps({k: s.get(k) for k in keys if k in s}))
 
 
+def cmd_live_scores(args) -> int:
+    """Live (public) notes and their rating status (2026-11-29). Stop the job if any turn Not Helpful."""
+    from .xapi import XClient
+
+    notes = XClient().notes_written(test_mode=False, max_notes=200)
+    status = Counter(str(n.get("status", "?")) for n in notes)
+    print(f"{len(notes)} live notes: " + ", ".join(f"{k}={v}" for k, v in status.most_common()))
+    for n in notes:
+        info = n.get("info") or {}
+        print(f"  {n.get('id')} post {info.get('post_id')} [{n.get('status')}] "
+              f"https://x.com/i/birdwatch/n/{n.get('id')}")
+        if args.verbose:
+            print("    " + str(info.get("text", "")).replace("\n", "\n    "))
+    bad = [n for n in notes if "not_helpful" in str(n.get("status", "")).lower()]
+    if bad:
+        print(f"WARNING: {len(bad)} note(s) rated Not Helpful. Stop the job: "
+              "launchctl unload ~/Library/LaunchAgents/com.cnwriter.writer.plist")
+    return 0
+
+
 def cmd_scores(args) -> int:
     from .xapi import XClient
 
+    if getattr(args, "live", False):
+        return cmd_live_scores(args)
     notes = XClient().notes_written(test_mode=True, max_notes=50)
     buckets: Dict[str, Counter] = defaultdict(Counter)
     pending = 0
@@ -114,7 +149,7 @@ def cmd_scores(args) -> int:
         if not outs:
             pending += 1
         for o in outs:
-            buckets[o["evaluator_type"]][o["evaluator_score_bucket"]] += 1
+            buckets[o["evaluator_type"]][str(o["evaluator_score_bucket"]).lower()] += 1  # X returns "High"
         if args.verbose:
             print(n.get("id"), (n.get("info") or {}).get("post_id"), [(o["evaluator_type"], o["evaluator_score_bucket"]) for o in outs])
     total = len(notes)
@@ -166,6 +201,7 @@ def main(argv=None) -> int:
     r.set_defaults(func=cmd_run)
     s = sub.add_parser("scores")
     s.add_argument("--verbose", action="store_true")
+    s.add_argument("--live", action="store_true", help="live (public) notes and their rating status")
     s.set_defaults(func=cmd_scores)
     st = sub.add_parser("status")
     st.set_defaults(func=cmd_status)

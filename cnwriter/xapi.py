@@ -26,7 +26,7 @@ API = "https://api.x.com"
 # Field names as used by the organisers' starter writer (known to work in Nov 2026), plus a few extras.
 TWEET_FIELDS = (
     "author_id,created_at,referenced_tweets,media_metadata,note_tweet,note_request_suggestions,"
-    "suggested_source_links_with_counts,lang,possibly_sensitive,entities,attachments"
+    "suggested_source_links_with_counts,lang,possibly_sensitive,entities,attachments,public_metrics"
 )
 EXPANSIONS = "attachments.media_keys,referenced_tweets.id,referenced_tweets.id.attachments.media_keys"
 MEDIA_FIELDS = "alt_text,duration_ms,height,media_key,preview_image_url,public_metrics,type,url,width,variants"
@@ -47,6 +47,12 @@ class XApiError(RuntimeError):
     def is_writing_limit(self) -> bool:
         b = self.body.lower()
         return self.status in (403, 429) and ("limit" in b or "quota" in b)
+
+    @property
+    def is_not_authorized_for_post(self) -> bool:
+        """X refuses notes on this post for good (seen 2026-12-02: 403 "Not authorized to write note for this post")."""
+        b = self.body.lower()
+        return self.status == 403 and "not authorized" in b and "post" in b
 
     @property
     def is_duplicate(self) -> bool:
@@ -225,6 +231,7 @@ def _parse_post(item: Dict[str, Any], media_by_key: Dict[str, Dict[str, Any]]) -
         possibly_sensitive=bool(item.get("possibly_sensitive", False)),
         media=media,
         urls=urls,
+        metrics={k: int(v) for k, v in (item.get("public_metrics") or {}).items() if isinstance(v, (int, float))},
     )
 
 
