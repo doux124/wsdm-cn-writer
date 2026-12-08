@@ -13,12 +13,14 @@ from __future__ import annotations
 
 import collections
 import json
+import os
 import statistics
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-LOGS = Path(__file__).resolve().parents[1] / "logs"
+# 2026-12-08: CNW_LOGS points at a pulled cloud copy (deploy/pull_cloud_state.sh), e.g. cloud/latest/logs
+LOGS = Path(os.environ.get("CNW_LOGS") or Path(__file__).resolve().parents[1] / "logs")
 
 
 def load(days: int):

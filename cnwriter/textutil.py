@@ -203,6 +203,26 @@ def quote_found(quote: str, source_text: str, min_len: int = 12) -> bool:
     return core in src
 
 
+_MEDIA_NOUN = r"(?:image|images|photo|photos|picture|pictures|pic|video|videos|clip|footage|screenshot|screenshots|frame|frames)"
+_MEDIA_DESCRIPTION = re.compile(
+    r"\b(?:the|this|these|that|those)\s+" + _MEDIA_NOUN + r"\s+(?:clearly\s+|actually\s+)?(?:shows?|showed|depicts?"
+    r"|appears?\s+to\s+show|is\s+of|are\s+of|does\s+not\s+show|doesn't\s+show|do\s+not\s+show|don't\s+show"
+    r"|contains?|features?|captures?)\b"
+    r"|\b(?:in|from)\s+the\s+" + _MEDIA_NOUN + r"\b"
+    r"|\b(?:shown|seen|visible|pictured|depicted)\s+(?:in|on)\s+the\s+" + _MEDIA_NOUN + r"\b",
+    re.I)
+
+
+def describes_media(body: str) -> bool:
+    """True if the note says what the post's photo or video shows (2026-12-05).
+
+    Used only when the drafting model never saw the media: the shadow chain's Groq Qwen (no vision) wrote
+    "The images show Tom Holland wearing a suit jacket..." about images it was never given. Statements that
+    sources make about the media ("The video is AI-generated", "This photo is from 2019") do not match.
+    """
+    return bool(_MEDIA_DESCRIPTION.search(body or ""))
+
+
 def snowflake_ms(snowflake_id: str | int) -> int:
     """Milliseconds since epoch encoded in an X snowflake ID (posts and notes)."""
     return (int(snowflake_id) >> 22) + 1288834974657

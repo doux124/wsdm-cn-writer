@@ -110,6 +110,7 @@ class Draft(BaseModel):
     confidence: float = 0.0
     evidence_quotes: List[Dict[str, Any]] = Field(default_factory=list)
     rationale: str = ""
+    saw_media: bool = True  # False when the post has media and the drafting model was not shown it
 
 
 class Verification(BaseModel):

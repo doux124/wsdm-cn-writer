@@ -22,3 +22,6 @@ __pycache__/
 build/
 
 .DS_Store
+
+# pulled copies of the cloud writer state (deploy/pull_cloud_state.sh)
+cloud/

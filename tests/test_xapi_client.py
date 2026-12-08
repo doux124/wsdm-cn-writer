@@ -99,3 +99,12 @@ def test_notes_written_paginates(client):
     ad.send = send
     notes = client.notes_written(test_mode=True, max_notes=50)
     assert [n["id"] for n in notes] == ["1", "2"]
+
+
+def test_post_ai_note_cap_is_not_our_writing_limit(client):
+    body = {"detail": "Failed to create a note. The number of AI API notes on this post has reached limit.",
+            "status": 403, "title": "Forbidden"}
+    mount(client, {("POST", "/2/notes"): (403, body)})
+    with pytest.raises(XApiError) as ei:
+        client.create_note("1", "t https://a.example.com", [MisleadingTag.other], True)
+    assert ei.value.is_post_note_limit and not ei.value.is_writing_limit

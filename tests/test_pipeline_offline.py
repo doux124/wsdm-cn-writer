@@ -175,7 +175,7 @@ def test_metered_run_allowance_spreads_the_day(fixtures_dir, llm_responses, monk
     from datetime import datetime, timezone
     import cnwriter.pipeline as pl
 
-    ctx = make_ctx(fixtures_dir, llm_responses, overrides={"search": {"runs_per_hour": 1}})
+    ctx = make_ctx(fixtures_dir, llm_responses, overrides={"search": {"runs_per_hour": 1, "spread_awake_fraction": 0.5}})
     assert pl.metered_run_allowance(ctx) is None          # test mode: no spreading
     ctx.test_mode = False
 
@@ -205,11 +205,15 @@ def test_metered_run_allowance_spreads_the_day(fixtures_dir, llm_responses, monk
     ctx.search = S(float("inf"))
     assert pl.metered_run_allowance(ctx) is None           # unmetered fixture
     # 2026-12-04: runs every 20 min share the same ration 3 ways (floor of 4 per run)
-    ctx.cfg = load_config(overrides={"search": {"runs_per_hour": 3}})
+    ctx.cfg = load_config(overrides={"search": {"runs_per_hour": 3, "spread_awake_fraction": 0.5}})
     ctx.search = S(200)
     assert pl.metered_run_allowance(ctx) == 6              # 200 / (23 h x 3 x 0.5) = 5.8
     ctx.search = S(65)
     assert pl.metered_run_allowance(ctx) == 4              # 1.9, raised to the floor
+    # 2026-12-06: the default assumes the Mac is awake a quarter of the time, so each run gets twice the share
+    ctx.cfg = load_config(overrides={"search": {"runs_per_hour": 3}})
+    FakeDT.now_value = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
+    assert pl.metered_run_allowance(ctx) == 8              # 65 / (12 h x 3 x 0.25) = 7.2
 
 
 def test_non_english_post_uses_stricter_metered_bar(fixtures_dir, llm_responses):
@@ -332,3 +336,92 @@ def test_shadow_chain_logs_and_never_submits(fixtures_dir, llm_responses, tmp_pa
     good = [r for r in recs if r["kind"] == "draft" and r["post_id"] == "1993456789012345601"][0]
     assert good["live"]["reason"] == "ok" and good["shadow_reason"] == "ok" and good["shadow_text"]
     assert "draft" in shadow_calls and "triage" in shadow_calls
+
+
+def test_media_claim_blocked_only_when_drafter_did_not_see_media(fixtures_dir, llm_responses):
+    import copy
+    resp = copy.deepcopy(llm_responses)
+    # post ...601 has a photo; the draft describes it
+    resp["1993456789012345601"]["draft"]["note"] = ("The image shows the Moon during the December 1, 2026 eclipse, "
+                                                    "which lasts about 82 minutes, not three days.")
+    blind = make_ctx(fixtures_dir, resp)  # FakeLLM has no vision
+    s = run_once(blind)
+    assert any(o.get("reason") == "media_claim_without_vision" for o in s["outcomes"])
+
+    seeing = make_ctx(fixtures_dir, resp)
+    seeing.llm.vision = True
+    s = run_once(seeing)
+    assert not any(o.get("reason") == "media_claim_without_vision" for o in s["outcomes"])
+
+
+def test_post_ai_note_cap_skips_post_and_keeps_going(fixtures_dir, llm_responses):
+    from cnwriter.xapi import XApiError
+
+    ctx = make_ctx(fixtures_dir, llm_responses, dry_run=False)
+    body = ('{"detail":"Failed to create a note. The number of AI API notes on this post has reached limit.",'
+            '"status":403,"title":"Forbidden","type":"about:blank"}')
+
+    def refuse(post_id, text, tags, test_mode):
+        raise XApiError(403, body, "/2/notes")
+
+    ctx.x.create_note = refuse
+    s = run_once(ctx)
+    assert s["submitted"] == 0 and not s.get("stopped")
+    assert ctx.store.post_status("1993456789012345601")["reason"] == "x_post_ai_note_limit"
+    again = [o for o in run_once(ctx)["outcomes"] if o["post_id"] == "1993456789012345601"]
+    assert again and again[0]["reason"] == "seen:skipped"
+
+
+def test_per_chain_metered_bar(fixtures_dir, llm_responses, monkeypatch):
+    # 2026-12-07: the free_bonus chain needs p >= 0.80 for metered search; other chains keep the 0.70 bar
+    import copy
+    pid = "1993456789012345604"
+    for chain, skipped in (("free_bonus", True), ("test_groq_first", False)):
+        monkeypatch.setenv("CNW_PROFILE", chain)
+        resp = copy.deepcopy(llm_responses)
+        resp[pid]["triage"].update(p_note_needed=0.72, topic="other")
+        ctx = make_ctx(fixtures_dir, resp, overrides={"search": {"min_triage_p_for_metered": 0.70}})
+        out = [o for o in run_once(ctx)["outcomes"] if o["post_id"] == pid][0]
+        assert out["reason"].startswith("low_p_thin_free_evidence") is skipped, (chain, out["reason"])
+
+
+def test_note_must_answer_what_requesters_flagged(fixtures_dir, llm_responses):
+    # 2026-12-07: refuse a note that ignores the requesters' specific concern unless it corrects the post's own claim
+    pid = "1993456789012345601"  # its one request: "Eclipses last about an hour, not days"
+
+    def outcome(answer, overrides=None):
+        ctx = make_ctx(fixtures_dir, llm_responses, overrides=overrides)
+        base = ctx.llm.responder
+
+        def responder(stage, user):
+            if "WHAT THE REQUESTERS FLAGGED" in user:
+                assert "Eclipses last about an hour" in user and "PROPOSED NOTE" in user
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+            return base(stage, user)
+
+        ctx.llm.responder = responder
+        out = [o for o in run_once(ctx)["outcomes"] if o["post_id"] == pid][-1]
+        asked = any("WHAT THE REQUESTERS FLAGGED" in c["user"] for c in ctx.llm.calls)
+        return out, asked
+
+    missed = {"concern_is_specific": True, "addresses_concern": False, "corrects_main_claim": False,
+              "concern": "eclipse length"}
+    out, asked = outcome(missed)
+    assert asked and out["reason"] == "concern:misses_requested_point:eclipse length"
+    # strings count as answers too
+    out, _ = outcome({k: str(v).lower() if isinstance(v, bool) else v for k, v in missed.items()})
+    assert out["reason"].startswith("concern:misses_requested_point")
+    # passes when the note corrects the post's own claim, addresses the concern, or the concern is vague
+    for key, val in (("corrects_main_claim", True), ("addresses_concern", True), ("concern_is_specific", False)):
+        out, _ = outcome({**missed, key: val})
+        assert out["decision"] == "dry_run", (key, out)
+    # fails open: a missing answer or an error lets the note through
+    out, _ = outcome({"concern_is_specific": True})
+    assert out["decision"] == "dry_run"
+    out, _ = outcome(RuntimeError("provider down"))
+    assert out["decision"] == "dry_run"
+    # the gate can be switched off, and then the check is not asked at all
+    out, asked = outcome(missed, overrides={"gates": {"require_addresses_requests": False}})
+    assert out["decision"] == "dry_run" and not asked

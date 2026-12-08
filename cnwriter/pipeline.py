@@ -21,10 +21,12 @@ from . import prompts
 from .budget import Budget, BudgetExceeded, QuotaExhausted
 from .config import Config
 from .fetch import is_citable_domain
+from .llm import SAW_IMAGES_KEY
 from .models import (Candidate, Draft, Evidence, MisleadingTag, PostOutcome, PostWithContext, SearchResult,
                      Triage, Verification)
 from .store import Store, utc_day
-from .textutil import assemble_note, counted_length, domain_of, lint_note, normalise_body, quote_found, snowflake_ms
+from .textutil import (assemble_note, counted_length, describes_media, domain_of, lint_note, normalise_body, quote_found,
+                       snowflake_ms)
 from .xapi import XApiError, parse_eligible_response
 
 log = logging.getLogger("cnwriter")
@@ -167,8 +169,8 @@ def prefilter(ctx: RunContext, p: PostWithContext, noted: set) -> Optional[str]:
 
 
 def image_urls(ctx: RunContext, p: PostWithContext) -> List[str]:
-    if not getattr(ctx.llm, "vision", False):
-        return []
+    # 2026-12-05: passed even when the first provider has no vision. Each provider attaches the images only if it
+    # can see them, and otherwise adds a notice that the media is not shown (llm.NO_VISION_NOTICE).
     urls = []
     for post in (p.post, p.quoted_post):
         if not post:
@@ -264,6 +266,10 @@ def research(ctx: RunContext, p: PostWithContext, t: Triage) -> tuple[List[Evide
     status = "not_needed"
     if not enough():
         bar = float(g("search.min_triage_p_for_metered", 0.0))
+        # 2026-12-07: per-chain floor; the free_bonus triage model scores p higher than Grok (see config)
+        by_chain = g("search.min_triage_p_for_metered_by_chain", {}) or {}
+        if ctx.cfg.profile_name in by_chain:
+            bar = max(bar, float(by_chain[ctx.cfg.profile_name]))
         if t.topic in (g("gates.risky_topics", []) or []):
             bar = max(bar, float(g("search.min_triage_p_for_metered_risky", bar)))
         if lang != "en":  # 2026-12-04: other languages are new in live mode, so they start at the stricter bar
@@ -390,6 +396,7 @@ def draft(ctx: RunContext, p: PostWithContext, t: Triage, evidence: List[Evidenc
         confidence=_num(raw.get("confidence"), 0.0),
         evidence_quotes=[q for q in (raw.get("evidence_quotes") or []) if isinstance(q, dict)],
         rationale=str(raw.get("rationale", ""))[:300],
+        saw_media=bool(raw.get(SAW_IMAGES_KEY, False)) if p.has_media else True,  # no image URLs: not seen
     )
 
 
@@ -405,6 +412,27 @@ def verify(ctx: RunContext, p: PostWithContext, body: str, cited: List[Evidence]
         p_helpful=_num(raw.get("p_helpful"), 0.0),
         problems=[str(x)[:200] for x in (raw.get("problems") or [])][:5],
     )
+
+
+def _is(v: Any, want: bool) -> bool:
+    """True only when the model explicitly answered `want` (a bool or "true"/"false"); missing values never match."""
+    if isinstance(v, bool):
+        return v is want
+    return isinstance(v, str) and v.strip().lower() == ("true" if want else "false")
+
+
+def misses_requested_point(ctx: RunContext, p: PostWithContext, body: str) -> Optional[str]:
+    """The requesters' concern when the note neither addresses it nor corrects the post's own main claim, else None.
+    Fails open: an error or an unclear answer lets the note through to the remaining checks."""
+    try:
+        raw = ctx.llm.complete_json("verify", prompts.SYSTEM, prompts.concern_prompt(p, body))
+    except Exception as e:  # noqa: BLE001 - a supplementary check must not stop the run
+        log.warning("concern check failed for %s: %s", p.post.post_id, e)
+        return None
+    if _is(raw.get("concern_is_specific"), True) and _is(raw.get("addresses_concern"), False) \
+            and _is(raw.get("corrects_main_claim"), False):
+        return str(raw.get("concern") or "unnamed").replace("\n", " ")
+    return None
 
 
 def build_candidate(ctx: RunContext, p: PostWithContext, t: Triage, d: Draft,
@@ -446,6 +474,10 @@ def build_candidate(ctx: RunContext, p: PostWithContext, t: Triage, d: Draft,
         ok, problems = lint_note(body, urls, target)
     if not ok:
         return None, "lint:" + ",".join(problems)
+    # 2026-12-05: a model that never saw the post's photo or video must not say what it shows (the shadow chain's
+    # Groq Qwen, which has no vision, wrote "The images show ..." about images it was never given).
+    if p.has_media and not d.saw_media and gate(ctx, "block_unseen_media_claims", True) and describes_media(body):
+        return None, "media_claim_without_vision"
 
     v = verify(ctx, p, body, cited)
     if not v.supported:
@@ -468,6 +500,13 @@ def build_candidate(ctx: RunContext, p: PostWithContext, t: Triage, d: Draft,
         return None, "verify:note_not_needed"  # mining: #1 Not Helpful reason on AI notes
     if v.p_helpful < float(gate(ctx, "min_verifier_p", 0.6)):
         return None, f"verify:low_p:{v.p_helpful:.2f}"
+    # 2026-12-07 (user OK): the note must answer what the requesters flagged, unless it corrects the post's own main
+    # claim. Live note 2129815646137708712: both requests said the photo was taken from another account, and the
+    # note only said the quoted deal had since expired.
+    if gate(ctx, "require_addresses_requests", True) and prompts.request_texts(p):
+        missed = misses_requested_point(ctx, p, body)
+        if missed is not None:
+            return None, f"concern:misses_requested_point:{missed[:120]}"
 
     # 2026-11-29 (going live): refuse notes whose ONLY sources are video/social/blog hosts. The live dry run
     # drafted a note citing just a YouTube Short; raters tend to mark such sourcing Not Helpful (CRNH lowers WL).
@@ -695,6 +734,9 @@ def run_once(ctx: RunContext, max_posts: Optional[int] = None) -> Dict[str, Any]
                 elif e.is_not_authorized_for_post:
                     # permanent: don't research and draft this post again every hour; try the next candidate
                     ctx.store.mark_post(c.post_id, "submit", "skipped", "x_not_authorized_for_post")
+                elif e.is_post_note_limit:
+                    # 2026-12-06: other AI writers filled this post's AI-note cap; permanent, try the next candidate
+                    ctx.store.mark_post(c.post_id, "submit", "skipped", "x_post_ai_note_limit")
                 elif e.is_writing_limit or e.is_rate_limited:
                     summary["stopped"] = "writing limit / rate limit hit"
                     summary["outcomes"].append(rec)

@@ -136,10 +136,17 @@ search:
   min_triage_p_for_metered_risky: 0.75
   # 2026-12-04: non-English posts are new in live mode, so they start at the stricter bar too.
   min_triage_p_for_metered_non_en: 0.75
+  # 2026-12-07: per-chain floor on the bars above. Shadow logs (4-7 Dec, 180 posts triaged by both chains): the free_bonus
+  # triage model (Gemma 4 26B) gives coarse p (0.7/0.8/0.9/1.0) and runs high: 127 posts at p >= 0.70 vs Grok's 85.
+  # At 0.80 it passes 113 and misses 9 of Grok's 85; at 0.90 only 38 (misses 52). Applies once the live job runs free_bonus.
+  min_triage_p_for_metered_by_chain: {free_bonus: 0.80}
   # Live mode: share the day's metered ration over the hourly runs left in the UTC day, so posts that arrive
   # later still get researched (the first live run used the whole 29 Nov ration by 09:00 SGT).
   spread_live: true
-  spread_awake_fraction: 0.5    # share of scheduled runs that actually happen (the Mac sleeps)
+  # share of scheduled runs that actually happen (the Mac sleeps). 2026-12-06: 0.5 -> 0.25. With 0.5 the ration went
+  # unused (5 Dec UTC 34 of 65; Tavily 70 of 950 for December by 5 Dec, and its monthly credit does not roll over)
+  # while the first runs after a long sleep deferred 20 to 40 posts at 4 searches a run. Gates are unchanged.
+  spread_awake_fraction: 0.25
   runs_per_hour: 3              # 2026-12-04: launchd StartInterval 1200 s (was 3600)
   metered_per_run_live_min: 4
   quotas:
@@ -207,6 +214,10 @@ gates:
   min_verifier_p: 0.60
   min_claim_opinion_score: 0.0  # X evaluate_note score; calibrate once the bucket thresholds are known
   min_final_score: 0.55
+  # 2026-12-07 (user OK): refuse a note that ignores a specific problem the requesters named (e.g. "this photo is
+  # stolen") unless it corrects the post's own main claim. One extra verify-stage call, only for notes that passed
+  # everything else on posts whose requests carry text.
+  require_addresses_requests: true
   require_quote_match: true     # at least one evidence quote must appear verbatim in a fetched source
   risky_topics: [war_conflict, us_politics, immigration]   # mining: CRH 8.0-8.5%, CRNH up to 1.3%
   risky_topic_extra: 0.10       # added to min_final_score on those topics
@@ -238,6 +249,11 @@ budget:
   total_llm_credits_usd: 55.00     # and <= $55 total ($67 granted)
   daily_x_reads_credits_usd: 2.00
   total_x_reads_credits_usd: 150.00
+
+alerts:                         # 2026-12-08: macOS banner when live runs keep failing on the network (VPN down)
+  notify: true
+  notify_after_failures: 2      # runs are ~20 min apart, so about 40 min after the first failure
+  repeat_every_failures: 6      # then about every 2 h while it lasts; one more banner when it recovers
 
 paths:
   state_db: state/cnwriter.sqlite

@@ -46,7 +46,17 @@ class XApiError(RuntimeError):
     @property
     def is_writing_limit(self) -> bool:
         b = self.body.lower()
-        return self.status in (403, 429) and ("limit" in b or "quota" in b)
+        return self.status in (403, 429) and ("limit" in b or "quota" in b) and not self.is_post_note_limit
+
+    @property
+    def is_post_note_limit(self) -> bool:
+        """This POST already has as many AI notes as X allows; our own writing limit is untouched.
+
+        Seen 2026-12-06: 403 "Failed to create a note. The number of AI API notes on this post has reached limit."
+        It was read as our daily writing limit, so the run stopped and the post would have been drafted again.
+        """
+        b = self.body.lower()
+        return self.status == 403 and "limit" in b and ("on this post" in b or "for this post" in b)
 
     @property
     def is_not_authorized_for_post(self) -> bool:

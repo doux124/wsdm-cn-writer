@@ -1,25 +1,33 @@
 name: cnwriter
 
-# NOT PUSHED YET. Before enabling: add the secrets listed below, then do one manual dry run.
+# Live Community Notes writer on GitHub Actions (2026-12-08, user OK: public repo, every 20 min). Moved off the Mac
+# because lid-closed sleep and VPN drops (the user is in China, where X is blocked) left it running ~21 of 48 h.
+#
+# Scheduled runs do nothing until the repository VARIABLE CNW_CLOUD_LIVE is "true". It is set only at cutover,
+# after the Mac job is stopped, so the Mac and the cloud never write at the same time.
+# State (state/cnwriter.sqlite: search and spend counters, posts already handled, notes) and the run logs live
+# in the Actions cache, which is not publicly downloadable. Job output shows counts only, never post text.
+#
+# Secrets (one command from the user: gh secret set -f writer/.env): the API keys below and STATE_KEY, the
+# passphrase for the encrypted seed and for the encrypted state copy the Mac downloads (deploy/pull_cloud_state.sh).
+# Variables: CNW_CLOUD_LIVE ("true" to run on schedule), CNW_PROFILE (test_grok_credits until 11 Dec, then
+# free_bonus: no Grok from 12 Dec under the "<50B total" bonus registration).
 on:
+  schedule:
+    - cron: "4,24,44 * * * *"   # GitHub may start scheduled runs some minutes late
   workflow_dispatch:
     inputs:
-      dry_run:
-        description: "Write notes but do not submit them"
-        type: boolean
-        default: true
-      max_posts:
-        description: "Max posts to consider this run"
-        default: "40"
+      mode:
+        description: "dry: live feed, nothing submitted, state not saved | live | seed: load the encrypted seed, then run live"
+        type: choice
+        options: [dry, live, seed]
+        default: dry
       profile:
-        description: "LLM chain from config.yaml (free_bonus, test_grok_credits)"
+        description: "LLM chain from config.yaml (empty: variable CNW_PROFILE)"
         default: ""
-  schedule:
-    # Every 2 hours. Free-tier LLM rate limits make runs slower (~5-8 min), which exceeds a PRIVATE repo's
-    # 2,000 free minutes/month; GitHub Student Developer Pack (Pro, free, no card) gives 3,000. Or run on the Mac.
-    # On a PUBLIC repo minutes are free: switch to hourly ("17 * * * *"). Mining shows notes written
-    # 1-6 h after the post get rated Helpful most often, so do not go slower than every 2 h.
-    - cron: "17 */2 * * *"
+      max_posts:
+        description: "Max posts per run"
+        default: "60"
 
 concurrency:
   group: cnwriter
@@ -30,26 +38,47 @@ permissions:
 
 jobs:
   write:
+    if: github.event_name == 'workflow_dispatch' || vars.CNW_CLOUD_LIVE == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
+    permissions:
+      contents: write   # only to read the DRAFT release that holds the encrypted seed (drafts are never public)
+    env:
+      MODE: ${{ github.event_name == 'schedule' && 'live' || inputs.mode }}
+      PROFILE: ${{ inputs.profile || vars.CNW_PROFILE || 'free_bonus' }}
+      MAX_POSTS: ${{ inputs.max_posts || '60' }}
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
 
       - name: Install
-        run: pip install -q -e .   # editable, so config.yaml and fixtures are read from the checkout
+        run: pip install -q -e .
 
-      # The spend ledger and "posts already handled" list live in state/cnwriter.sqlite. Caches are
-      # immutable per key, so save under a new key each run and restore the newest one.
+      # Caches are immutable per key: save under a new key each run and restore the newest one.
       - name: Restore state
+        if: env.MODE != 'seed'
         uses: actions/cache/restore@v4
         with:
-          path: state
+          path: |
+            state
+            logs
           key: cnwriter-state-${{ github.run_id }}
           restore-keys: cnwriter-state-
+
+      - name: Load encrypted seed from the draft release
+        if: env.MODE == 'seed'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+        run: |
+          id=$(gh api "repos/${GITHUB_REPOSITORY}/releases" --jq '[.[] | select(.draft and .name == "state-seed")][0].assets[] | select(.name == "seed.tar.gz.enc") | .id')
+          gh api -H "Accept: application/octet-stream" "repos/${GITHUB_REPOSITORY}/releases/assets/${id}" > "$RUNNER_TEMP/seed.enc"
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:STATE_KEY -in "$RUNNER_TEMP/seed.enc" | tar xzf -
+          ls -la state
 
       - name: Offline self-test (no network)
         run: python -m cnwriter run --offline > /dev/null
@@ -67,28 +96,46 @@ jobs:
           SERPER_API_KEY: ${{ secrets.SERPER_API_KEY }}
           TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
           GOOGLE_FACTCHECK_API_KEY: ${{ secrets.GOOGLE_FACTCHECK_API_KEY }}
-          # Repository VARIABLES (not secrets). Leave TEST_MODE unset/"true" until X admits the writer.
-          TEST_MODE: ${{ vars.TEST_MODE || 'true' }}
-          CNW_PROFILE: ${{ inputs.profile || vars.CNW_PROFILE || 'free_bonus' }}
-          DRY_RUN: ${{ inputs.dry_run || false }}
-          MAX_POSTS: ${{ inputs.max_posts || '40' }}
         run: |
-          ARGS="--max-posts ${MAX_POSTS}"
-          if [ "${DRY_RUN}" = "true" ]; then ARGS="$ARGS --dry-run"; fi
-          python -m cnwriter run $ARGS
+          mkdir -p logs state
+          ARGS="--live --profile ${PROFILE} --max-posts ${MAX_POSTS}"
+          if [ "${MODE}" = "dry" ]; then ARGS="$ARGS --dry-run"; fi
+          echo "=== $(date -u +%FT%TZ) run ${GITHUB_RUN_ID} mode=${MODE} profile=${PROFILE}" >> logs/actions.out.log
+          echo "=== $(date -u +%FT%TZ) run ${GITHUB_RUN_ID} mode=${MODE} profile=${PROFILE}" >> logs/actions.err.log
+          set +e
+          python -m cnwriter run $ARGS >> logs/actions.out.log 2>> logs/actions.err.log
+          rc=$?
+          set -e
+          # public job log: counts only (outcomes and note text stay in the private cache)
+          python - <<'EOF'
+          import json
+          lines = [l for l in open("logs/actions.out.log") if l.startswith("SUMMARY ")]
+          s = json.loads(lines[-1][8:]) if lines else {}
+          print({k: s.get(k) for k in ("feed_size", "candidates", "submitted", "seconds", "stopped")})
+          EOF
+          if [ $rc -ne 0 ]; then tail -n 1 logs/actions.err.log | cut -c1-200; fi
+          exit $rc
 
       - name: Save state
-        if: always()
+        if: always() && env.MODE != 'dry'
         uses: actions/cache/save@v4
         with:
-          path: state
+          path: |
+            state
+            logs
           key: cnwriter-state-${{ github.run_id }}
 
-      - name: Upload run log
-        if: always()
-        uses: actions/upload-artifact@v4
+      # For the Mac's daily checks and mining: an encrypted copy (AES-256, passphrase STATE_KEY).
+      - name: Encrypt state for download
+        if: always() && env.MODE != 'dry'
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+        run: tar czf - state logs | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:STATE_KEY -out cnwriter-state.tar.gz.enc
+
+      - uses: actions/upload-artifact@v4
+        if: always() && env.MODE != 'dry'
         with:
-          name: run-log-${{ github.run_id }}
-          path: logs/
-          retention-days: 7
+          name: cnwriter-state
+          path: cnwriter-state.tar.gz.enc
+          retention-days: 2
           if-no-files-found: ignore

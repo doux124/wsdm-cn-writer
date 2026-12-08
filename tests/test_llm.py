@@ -76,3 +76,25 @@ def test_rate_limiter_waits_then_gives_up():
     assert slept and 59 < slept[0] < 61
     with pytest.raises(RateLimited):
         RateLimiter(tpm=500).acquire(600)   # a single request above TPM can never fit
+
+
+def test_no_vision_provider_is_told_it_cannot_see_the_media(monkeypatch):
+    from cnwriter.llm import NO_VISION_NOTICE, SAW_IMAGES_KEY
+    sent = []
+
+    def post(*a, **k):
+        sent.append(k["json"]["messages"])
+        return ok()()
+
+    blind = ChatLLM({**FREE, "limits": {}}, {}, None, None, api_key="k", name="blind")
+    monkeypatch.setattr(blind.session, "post", post)
+    out = blind.complete_json("draft", "s", "u", ["https://pbs.twimg.com/media/a.jpg"])
+    assert out[SAW_IMAGES_KEY] is False and sent[-1][-1]["content"].endswith(NO_VISION_NOTICE)
+    assert SAW_IMAGES_KEY not in blind.complete_json("draft", "s", "u")  # no media offered: no flag, no notice
+    assert NO_VISION_NOTICE not in sent[-1][-1]["content"]
+
+    seeing = ChatLLM({**FREE, "limits": {}, "vision": True, "image_mode": "url"}, {}, None, None, api_key="k", name="eye")
+    monkeypatch.setattr(seeing.session, "post", post)
+    out = seeing.complete_json("draft", "s", "u", ["https://pbs.twimg.com/media/a.jpg"])
+    parts = sent[-1][-1]["content"]
+    assert out[SAW_IMAGES_KEY] is True and any(p.get("type") == "image_url" for p in parts)

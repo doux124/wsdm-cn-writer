@@ -60,3 +60,18 @@ def test_snowflake_ms():
     # 2026 snowflakes decode to 2026 timestamps
     ms = snowflake_ms("1993456789012345601")
     assert 1.75e12 < ms < 1.85e12
+
+
+def test_describes_media_flags_what_the_media_shows_only():
+    from cnwriter.textutil import describes_media
+    for body in ("The images show Tom Holland wearing a suit jacket and shirt, not shirtless.",
+                 "This video shows a 2023 flood, not this week's storm.",
+                 "The photo does not show the president.",
+                 "The man seen in the video is a local actor.",
+                 "In the clip, the crowd is in Madrid."):
+        assert describes_media(body), body
+    for body in ("The video is AI-generated. Lil Wayne's team confirmed the footage is fake.",
+                 "This photo is from 2019, not 2026, according to Reuters.",
+                 "The total lunar eclipse on December 1, 2026 lasts about 82 minutes, not three days.",
+                 ""):
+        assert not describes_media(body), body

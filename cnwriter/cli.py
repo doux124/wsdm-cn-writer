@@ -61,6 +61,8 @@ def cmd_run(args) -> int:
     ctx_kwargs = dict(cfg=cfg, store=store, test_mode=test_mode, dry_run=dry_run)
     if args.offline:
         cfg.setdefault("feed", {}).update(max_post_age_hours=1e12, max_post_age_hours_test=1e12)  # fixed fixture IDs
+        # 2026-12-06: keep fixture runs out of the live run logs (they showed up as a "submitted" dry run there)
+        cfg.setdefault("paths", {})["log_dir"] = str(cfg.resolve_path("log_dir") / "offline")
         x, llm, search, fetcher = _offline_components(cfg)
         budget = Budget(store, caps, "offline")
     else:
@@ -100,7 +102,21 @@ def cmd_run(args) -> int:
         ctx.exemplars = json.loads(ex_path.read_text())[:3]
     print(f"cnwriter run {ctx.run_id}: profile={cfg.profile_name} test_mode={test_mode} dry_run={dry_run} "
           f"offline={args.offline}")
-    summary = run_once(ctx, max_posts=args.max_posts)
+    alert = None
+    if not args.offline and not test_mode and sys.platform == "darwin" and cfg.get_path("alerts.notify", True):
+        from .alert import NetworkAlert
+        alert = NetworkAlert(cfg.resolve_path("state_db").parent / "network_alert.json",
+                             int(cfg.get_path("alerts.notify_after_failures", 2)),
+                             int(cfg.get_path("alerts.repeat_every_failures", 6)))
+    try:
+        summary = run_once(ctx, max_posts=args.max_posts)
+    except Exception as e:
+        import requests
+        if alert is not None and isinstance(e, requests.exceptions.RequestException):
+            alert.failure(e)  # 2026-12-08: tell the user when runs keep failing on the network (VPN down)
+        raise
+    if alert is not None:
+        alert.success()
     _print_summary(summary)
     return 0
 

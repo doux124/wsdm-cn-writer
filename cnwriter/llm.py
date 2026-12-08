@@ -26,6 +26,16 @@ from .store import Store
 
 CHARS_PER_TOKEN = 3.0  # conservative: under-estimating made Groq reject a request as too large
 IMAGE_TOKENS = 600  # rough per-image input cost, for rate limiting and budgeting
+# 2026-12-05: added to the prompt when the post has photos or video that this model is not shown
+NO_VISION_NOTICE = ("\n\nIMPORTANT: this post's photos or video are NOT shown to you. Do not say what the media shows, "
+                    "depicts or does not show. You may state a fact about the media only when a source says it "
+                    "(for example that a source identified the video as AI-generated or from an earlier event).")
+SAW_IMAGES_KEY = "_saw_images"  # set on a complete_json result when image URLs were offered: were they attached?
+
+
+def saw_images(messages: List[Dict[str, Any]]) -> bool:
+    return any(isinstance(m.get("content"), list) and any(pt.get("type") == "image_url" for pt in m["content"])
+               for m in messages)
 
 
 class LLMError(RuntimeError):
@@ -187,19 +197,21 @@ class ChatLLM:
         return int(chars / CHARS_PER_TOKEN + images * IMAGE_TOKENS)
 
     def _messages(self, system: str, user: str, image_urls: Optional[List[str]]) -> List[Dict[str, Any]]:
-        content: Any = user
         if image_urls and self.vision:
             parts: List[Dict[str, Any]] = [{"type": "text", "text": user if self.system_role else system + "\n\n" + user}]
             for u in image_urls[:3]:
                 src = _image_to_data_url(u, self.session) if self.image_mode == "data_url" else u
                 if src:
                     parts.append({"type": "image_url", "image_url": {"url": src}})
-            content = parts if len(parts) > 1 else parts[0]["text"]
-            if self.system_role:
-                return [{"role": "system", "content": system}, {"role": "user", "content": content}]
-            return [{"role": "user", "content": content}]
+            if len(parts) > 1:
+                if self.system_role:
+                    return [{"role": "system", "content": system}, {"role": "user", "content": parts}]
+                return [{"role": "user", "content": parts}]
+        if image_urls:
+            # 2026-12-05: the post has media this model will not see (no vision, or every image failed to load)
+            user = user + NO_VISION_NOTICE
         if self.system_role:
-            return [{"role": "system", "content": system}, {"role": "user", "content": content}]
+            return [{"role": "system", "content": system}, {"role": "user", "content": user}]
         return [{"role": "user", "content": system + "\n\n" + user}]
 
     def complete_json(self, stage: str, system: str, user: str, image_urls: Optional[List[str]] = None) -> Dict[str, Any]:
@@ -244,7 +256,10 @@ class ChatLLM:
                 self.usage_log.append({"stage": stage, "provider": self.name, "model": model, "usage": usage,
                                        "usd": actual, "billing": self.billing})
                 text = (data.get("choices") or [{}])[0].get("message", {}).get("content") or ""
-                return extract_json(text)
+                out = extract_json(text)
+                if isinstance(out, dict) and image_urls:
+                    out[SAW_IMAGES_KEY] = saw_images(messages)
+                return out
             except RateLimited:
                 raise
             except (LLMError, requests.RequestException, ValueError) as e:
@@ -335,4 +350,7 @@ class FakeLLM:
 
     def complete_json(self, stage: str, system: str, user: str, image_urls: Optional[List[str]] = None) -> Dict[str, Any]:
         self.calls.append({"stage": stage, "user": user, "images": image_urls or []})
-        return self.responder(stage, user)
+        out = self.responder(stage, user)
+        if isinstance(out, dict) and image_urls:
+            out = {**out, SAW_IMAGES_KEY: self.vision}
+        return out
