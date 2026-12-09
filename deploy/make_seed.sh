@@ -21,7 +21,7 @@ OUT="$(mktemp -d)/seed.tar.gz.enc"
 ' sh "$PLIST"
 echo "Mac job stopped and disabled"
 
-tar czf - --exclude 'logs/offline' state/cnwriter.sqlite logs \
+COPYFILE_DISABLE=1 tar czf - --exclude 'logs/offline' state/cnwriter.sqlite logs \
   | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:STATE_KEY -out "$OUT"
 ls -la "$OUT"
 

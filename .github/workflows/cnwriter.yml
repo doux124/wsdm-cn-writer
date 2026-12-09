@@ -12,9 +12,14 @@ name: cnwriter
 # passphrase for the encrypted seed and for the encrypted state copy the Mac downloads (deploy/pull_cloud_state.sh).
 # Variables: CNW_CLOUD_LIVE ("true" to run on schedule), CNW_PROFILE (test_grok_credits until 11 Dec, then
 # free_bonus: no Grok from 12 Dec under the "<50B total" bonus registration).
+#
+# 2026-12-09: GitHub fired this repo's cron only every 6-12 h (whatever the cron line said), so each live run now
+# starts the next one itself, 20 min after it began ("Chain next run"; a workflow_dispatch made with GITHUB_TOKEN
+# does start a new run). The cron line stays as a restarter in case the chain breaks; a run only chains when no
+# other run is already queued, so there is never more than one chain. Stop everything: set CNW_CLOUD_LIVE=false.
 on:
   schedule:
-    - cron: "4,24,44 * * * *"   # GitHub may start scheduled runs some minutes late
+    - cron: "4,24,44 * * * *"   # backup restarter only (see above)
   workflow_dispatch:
     inputs:
       mode:
@@ -40,14 +45,18 @@ jobs:
   write:
     if: github.event_name == 'workflow_dispatch' || vars.CNW_CLOUD_LIVE == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 70
     permissions:
       contents: write   # only to read the DRAFT release that holds the encrypted seed (drafts are never public)
+      actions: write    # to start the next run (Chain next run)
     env:
       MODE: ${{ github.event_name == 'schedule' && 'live' || inputs.mode }}
       PROFILE: ${{ inputs.profile || vars.CNW_PROFILE || 'free_bonus' }}
       MAX_POSTS: ${{ inputs.max_posts || '60' }}
     steps:
+      - name: Note the start time
+        run: echo "STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
@@ -139,3 +148,19 @@ jobs:
           path: cnwriter-state.tar.gz.enc
           retention-days: 2
           if-no-files-found: ignore
+
+      - name: Chain next run
+        if: always() && env.MODE != 'dry' && vars.CNW_CLOUD_LIVE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          wait=$(( 1200 - ($(date +%s) - STARTED_AT) ))
+          if [ "$wait" -gt 0 ]; then sleep "$wait"; fi
+          queued=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow cnwriter.yml --limit 20 --json status \
+            --jq '[.[] | select(.status == "queued" or .status == "pending" or .status == "waiting" or .status == "requested")] | length')
+          if [ "$queued" = "0" ]; then
+            gh workflow run cnwriter.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f mode=live
+            echo "next run started"
+          else
+            echo "a run is already queued: not chaining"
+          fi
