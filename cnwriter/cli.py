@@ -147,8 +147,8 @@ def cmd_live_scores(args) -> int:
             print("    " + str(info.get("text", "")).replace("\n", "\n    "))
     bad = [n for n in notes if "not_helpful" in str(n.get("status", "")).lower()]
     if bad:
-        print(f"WARNING: {len(bad)} note(s) rated Not Helpful. Stop the job: "
-              "launchctl unload ~/Library/LaunchAgents/com.cnwriter.writer.plist")
+        print(f"WARNING: {len(bad)} note(s) rated Not Helpful. If any is new, stop the writer: "
+              "gh variable set CNW_CLOUD_LIVE --body false --repo doux124/wsdm-cn-writer")
     return 0
 
 
