@@ -15,8 +15,8 @@ name: cnwriter
 #
 # 2026-12-09: GitHub fired this repo's cron only every 6-12 h (whatever the cron line said), so each live run now
 # starts the next one itself, 20 min after it began ("Chain next run"; a workflow_dispatch made with GITHUB_TOKEN
-# does start a new run). The cron line stays as a restarter in case the chain breaks; a run only chains when no
-# other run is already queued, so there is never more than one chain. Stop everything: set CNW_CLOUD_LIVE=false.
+# does start a new run). The cron line stays as a restarter in case the chain breaks. Every run dispatches its
+# successor; the concurrency group keeps one pending run at most, so there is one chain. Stop: CNW_CLOUD_LIVE=false.
 on:
   schedule:
     - cron: "4,24,44 * * * *"   # backup restarter only (see above)
@@ -156,11 +156,13 @@ jobs:
         run: |
           wait=$(( 1200 - ($(date +%s) - STARTED_AT) ))
           if [ "$wait" -gt 0 ]; then sleep "$wait"; fi
-          queued=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow cnwriter.yml --limit 20 --json status \
-            --jq '[.[] | select(.status == "queued" or .status == "pending" or .status == "waiting" or .status == "requested")] | length')
-          if [ "$queued" = "0" ]; then
-            gh workflow run cnwriter.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f mode=live
-            echo "next run started"
-          else
-            echo "a run is already queued: not chaining"
-          fi
+          # Always dispatch. The concurrency group keeps at most one pending run (a newer pending run
+          # cancels the older one), so this can never start a second chain. (9 Dec: a "skip if a run is
+          # queued" check saw a run that never existed and ended the chain for 10 h.)
+          for i in 1 2 3 4 5 6; do
+            if gh workflow run cnwriter.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f mode=live; then
+              echo "next run started"; exit 0
+            fi
+            echo "dispatch failed (attempt $i), retrying in 30 s"; sleep 30
+          done
+          echo "::error::could not start the next run"; exit 1
