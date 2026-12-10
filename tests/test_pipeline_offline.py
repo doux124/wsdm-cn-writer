@@ -310,6 +310,25 @@ def test_multillm_stage_order():
     assert m.complete_json("verify", "", "")["by"] == "a"     # no order given: chain order
 
 
+def test_multillm_sends_image_posts_to_vision_models_first():
+    from cnwriter.llm import MultiLLM
+
+    class P:
+        def __init__(self, name, vision):
+            self.name, self.usage_log, self.vision = name, [], vision
+
+        def complete_json(self, stage, system, user, image_urls=None):
+            return {"by": self.name}
+
+    chain = [P("qwen", False), P("gemma31", True), P("gemma26", True)]
+    m = MultiLLM(chain, stage_order={"draft": ["qwen", "gemma31", "gemma26"], "verify": ["qwen"]},
+                 vision_first=["draft"])
+    assert m.complete_json("draft", "", "")["by"] == "qwen"                       # no images: stage order
+    assert m.complete_json("draft", "", "", ["https://img"])["by"] == "gemma31"   # images: vision first
+    assert m.complete_json("verify", "", "", ["https://img"])["by"] == "qwen"     # stage not listed
+    assert MultiLLM(chain).complete_json("draft", "", "", ["https://img"])["by"] == "qwen"   # off by default
+
+
 def test_shadow_chain_logs_and_never_submits(fixtures_dir, llm_responses, tmp_path):
     import json as _json
     from cnwriter.llm import FakeLLM

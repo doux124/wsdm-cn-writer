@@ -27,6 +27,12 @@ chain_stage_order:
     draft: [groq_qwen27, gemini_gemma31, gemini_gemma26, groq_gptoss20]
     verify: [groq_qwen27, gemini_gemma26, gemini_gemma31, groq_gptoss20]
 
+# 2026-12-10: in these stages a post with images (photos, or video thumbnails) goes to the vision models first,
+# in the stage order above (so free_bonus drafts: Gemma 31B, Gemma 26B, then Qwen). Shadow 4-10 Dec: the
+# no-vision Qwen draft missed 4 of Grok's 6 notes that it did not match, all on image or video posts.
+chain_vision_first:
+  free_bonus: [draft]
+
 # 2026-12-04: shadow-test the official-scoring chain while Grok writes the live notes (until 12 Dec).
 shadow:
   enabled: true

@@ -285,13 +285,18 @@ class MultiLLM:
     """
 
     def __init__(self, providers: List[Any], trip_after: int = 2, cooldown_s: float = 900.0,
-                 stage_order: Optional[Dict[str, List[str]]] = None):
+                 stage_order: Optional[Dict[str, List[str]]] = None,
+                 vision_first: Optional[List[str]] = None):
         if not providers:
             raise RuntimeError("no LLM providers configured (missing API keys?)")
         self.providers = providers
         # 2026-12-04: optional per-stage provider order (e.g. the high-volume model for triage, the strongest
         # model for draft and verify). Providers not named for a stage keep their chain order after the named ones.
         self.stage_order = stage_order or {}
+        # 2026-12-10: stages where a post with images goes to vision-capable providers first (in stage order).
+        # Shadow 4-10 Dec: of 6 notes Grok wrote and the no-vision Qwen draft missed, 4 were on image/video
+        # posts (e.g. "these images are AI-generated" per Snopes: Qwen could not tie the source to the media).
+        self.vision_first = set(vision_first or [])
         # circuit breaker: a provider that fails `trip_after` times in a row is skipped for `cooldown_s`
         self.trip_after = trip_after
         self.cooldown_s = cooldown_s
@@ -302,15 +307,17 @@ class MultiLLM:
         self.usage_log: List[Dict[str, Any]] = []
         self.fallback_log: List[str] = []
 
-    def _ordered(self, stage: str) -> List[Any]:
+    def _ordered(self, stage: str, has_images: bool = False) -> List[Any]:
         want = self.stage_order.get(stage) or []
         rank = {n: i for i, n in enumerate(want)}
-        return sorted(self.providers, key=lambda p: (rank.get(getattr(p, "name", "?"), len(want)),
+        blind_last = has_images and stage in self.vision_first
+        return sorted(self.providers, key=lambda p: (blind_last and not getattr(p, "vision", False),
+                                                     rank.get(getattr(p, "name", "?"), len(want)),
                                                      self.providers.index(p)))
 
     def complete_json(self, stage: str, system: str, user: str, image_urls: Optional[List[str]] = None) -> Dict[str, Any]:
         errors = []
-        for p in self._ordered(stage):
+        for p in self._ordered(stage, bool(image_urls)):
             name = getattr(p, "name", "?")
             with self._lock:
                 if self._down_until.get(name, 0) > time.monotonic():
