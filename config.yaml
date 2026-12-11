@@ -27,11 +27,14 @@ chain_stage_order:
     draft: [groq_qwen27, gemini_gemma31, gemini_gemma26, groq_gptoss20]
     verify: [groq_qwen27, gemini_gemma26, gemini_gemma31, groq_gptoss20]
 
-# 2026-12-10: in these stages a post with images (photos, or video thumbnails) goes to the vision models first,
-# in the stage order above (so free_bonus drafts: Gemma 31B, Gemma 26B, then Qwen). Shadow 4-10 Dec: the
-# no-vision Qwen draft missed 4 of Grok's 6 notes that it did not match, all on image or video posts.
+# 2026-12-10: for a post with images (photos, or video thumbnails), these providers go first in that stage, then
+# the stage order above. Shadow 4-10 Dec: the no-vision Qwen draft missed 4 of the 6 Grok notes it did not
+# match, all on image or video posts. 11 Dec: Gemma 31B only. With 26B also promoted (10-11 Dec shadow),
+# 26B drafted when 31B was busy and wrote 0 of 13, 4 failing on non-verbatim quotes or invalid source ids
+# (Qwen 0 such failures in 9); Gemma 31B wrote 2 of 10. So a busy 31B falls back to Qwen, not 26B.
 chain_vision_first:
-  free_bonus: [draft]
+  free_bonus:
+    draft: [gemini_gemma31]
 
 # 2026-12-04: shadow-test the official-scoring chain while Grok writes the live notes (until 12 Dec).
 shadow:
@@ -168,7 +171,10 @@ fetch:
   timeout_s: 8
   # Domains that usually block bots or paywall: they tend to fail X's HTTP-200 URL check.
   avoid_domains: [x.com, twitter.com, t.co, facebook.com, instagram.com, tiktok.com, wsj.com, ft.com,
-                  bloomberg.com, nytimes.com, washingtonpost.com, economist.com, archive.ph, archive.today]
+                  bloomberg.com, nytimes.com, washingtonpost.com, economist.com, archive.ph, archive.today,
+                  mediamass.net]
+  # 2026-12-10: mediamass.net auto-generates "<celebrity> death hoax ... confirmed as a complete hoax" pages for
+  # any name, whatever the truth, so it is never evidence (a George R. R. Martin note cited it as its only source).
   prefer_domains: [apnews.com, reuters.com, bbc.com, bbc.co.uk, npr.org, pbs.org, cbsnews.com, abcnews.go.com,
                    nbcnews.com, cnn.com, foxnews.com, theguardian.com, politifact.com, snopes.com, factcheck.org,
                    fullfact.org, apnews.com, afp.com, usafacts.org, congress.gov, whitehouse.gov,

@@ -286,17 +286,18 @@ class MultiLLM:
 
     def __init__(self, providers: List[Any], trip_after: int = 2, cooldown_s: float = 900.0,
                  stage_order: Optional[Dict[str, List[str]]] = None,
-                 vision_first: Optional[List[str]] = None):
+                 vision_first: Optional[Dict[str, List[str]]] = None):
         if not providers:
             raise RuntimeError("no LLM providers configured (missing API keys?)")
         self.providers = providers
         # 2026-12-04: optional per-stage provider order (e.g. the high-volume model for triage, the strongest
         # model for draft and verify). Providers not named for a stage keep their chain order after the named ones.
         self.stage_order = stage_order or {}
-        # 2026-12-10: stages where a post with images goes to vision-capable providers first (in stage order).
+        # 2026-12-10: {stage: [provider names]}: for a post with images, these providers go first in that stage
+        # (in the order given; only vision-capable ones count), then the usual stage order.
         # Shadow 4-10 Dec: of 6 notes Grok wrote and the no-vision Qwen draft missed, 4 were on image/video
         # posts (e.g. "these images are AI-generated" per Snopes: Qwen could not tie the source to the media).
-        self.vision_first = set(vision_first or [])
+        self.vision_first = {k: list(v or []) for k, v in (vision_first or {}).items()}
         # circuit breaker: a provider that fails `trip_after` times in a row is skipped for `cooldown_s`
         self.trip_after = trip_after
         self.cooldown_s = cooldown_s
@@ -310,8 +311,11 @@ class MultiLLM:
     def _ordered(self, stage: str, has_images: bool = False) -> List[Any]:
         want = self.stage_order.get(stage) or []
         rank = {n: i for i, n in enumerate(want)}
-        blind_last = has_images and stage in self.vision_first
-        return sorted(self.providers, key=lambda p: (blind_last and not getattr(p, "vision", False),
+        first = [n for n in self.vision_first.get(stage, [])] if has_images else []
+        first = [n for n in first if any(getattr(p, "name", None) == n and getattr(p, "vision", False)
+                                         for p in self.providers)]
+        return sorted(self.providers, key=lambda p: (first.index(p.name) if getattr(p, "name", None) in first
+                                                     else len(first),
                                                      rank.get(getattr(p, "name", "?"), len(want)),
                                                      self.providers.index(p)))
 

@@ -321,10 +321,11 @@ def test_multillm_sends_image_posts_to_vision_models_first():
             return {"by": self.name}
 
     chain = [P("qwen", False), P("gemma31", True), P("gemma26", True)]
-    m = MultiLLM(chain, stage_order={"draft": ["qwen", "gemma31", "gemma26"], "verify": ["qwen"]},
-                 vision_first=["draft"])
+    m = MultiLLM(chain, stage_order={"draft": ["qwen", "gemma26", "gemma31"], "verify": ["qwen"]},
+                 vision_first={"draft": ["gemma31", "qwen"]})                      # qwen has no vision: ignored
     assert m.complete_json("draft", "", "")["by"] == "qwen"                       # no images: stage order
-    assert m.complete_json("draft", "", "", ["https://img"])["by"] == "gemma31"   # images: vision first
+    assert m.complete_json("draft", "", "", ["https://img"])["by"] == "gemma31"   # images: the named model first
+    assert [p.name for p in m._ordered("draft", True)] == ["gemma31", "qwen", "gemma26"]   # then stage order
     assert m.complete_json("verify", "", "", ["https://img"])["by"] == "qwen"     # stage not listed
     assert MultiLLM(chain).complete_json("draft", "", "", ["https://img"])["by"] == "qwen"   # off by default
 
@@ -444,3 +445,11 @@ def test_note_must_answer_what_requesters_flagged(fixtures_dir, llm_responses):
     # the gate can be switched off, and then the check is not asked at all
     out, asked = outcome(missed, overrides={"gates": {"require_addresses_requests": False}})
     assert out["decision"] == "dry_run" and not asked
+
+
+def test_mediamass_is_never_evidence():
+    from cnwriter.config import load_config
+    from cnwriter.fetch import is_citable_domain
+    avoid = load_config().get_path("fetch.avoid_domains", [])
+    assert not is_citable_domain("https://en.mediamass.net/people/someone/deathhoax.html", avoid)
+    assert is_citable_domain("https://www.snopes.com/fact-check/x/", avoid)
