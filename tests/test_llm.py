@@ -61,7 +61,7 @@ def test_multillm_falls_back_on_429(monkeypatch):
     monkeypatch.setattr(a.session, "post", lambda *x, **k: _Resp({"error": "rate"}, 429))
     b = FakeLLM(lambda stage, user: {"ok": True}, name="b")
     m = MultiLLM([a, b])
-    assert m.complete_json("draft", "s", "u") == {"ok": True}
+    assert m.complete_json("draft", "s", "u") == {"ok": True, "_provider": "b"}  # the answering provider is tagged
     assert m.fallback_log and m.fallback_log[0].startswith("a:")
 
 

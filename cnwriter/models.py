@@ -111,6 +111,8 @@ class Draft(BaseModel):
     evidence_quotes: List[Dict[str, Any]] = Field(default_factory=list)
     rationale: str = ""
     saw_media: bool = True  # False when the post has media and the drafting model was not shown it
+    follow_up_query: str = ""  # 2026-12-12: with NOT ENOUGH EVIDENCE, one search for the missing fact
+    provider: str = ""  # which model in the chain wrote the draft
 
 
 class Verification(BaseModel):
@@ -148,3 +150,5 @@ class PostOutcome(BaseModel):
     candidate: Optional[Candidate] = None
     note_id: Optional[str] = None
     cost_usd: float = 0.0
+    # 2026-12-12: diagnostics for tuning (drafting model, evidence domains, follow-up search, rewrite)
+    details: Dict[str, Any] = Field(default_factory=dict)

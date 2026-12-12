@@ -123,9 +123,19 @@ llm:
 
 # Search at $0: raw results only (no LLM-written answers). Unmetered free sources run for every query;
 # the metered free tiers are rationed so they last from ~1 Dec to 5 Feb (about 70 days).
+# 2026-12-12 (user: aim for 10 notes a day; the prize bar is now 35 a week). On 11-12 Dec, 37 of about 150 new posts
+# ended "NOT ENOUGH EVIDENCE" at the draft. The drafter now names the missing fact as a search query; one more search
+# (free sources, then one metered query if the run's allowance has any) adds up to 2 pages, and the post is drafted again.
+research:
+  follow_up: true
+  follow_up_min_p: 0.80          # triage p; the free_bonus metered bar is 0.80 too
+  follow_up_max_pages: 2
+  max_post_links: 3              # pages the post itself links to are fetched as evidence (never "enough" on their own)
+
 search:
   free_providers: [wikipedia]          # GDELT dropped 2026-11-26: rate-limited, slow, 0 results
-  metered_providers: [serper, tavily]  # used only when free sources leave < min_candidates_before_metered
+  # 2026-12-12: exa and langsearch added (free, no card); each is used only once its key is set
+  metered_providers: [serper, tavily, exa, langsearch]  # used only when free sources leave < min_candidates_before_metered
   factcheck_api: true                  # Google Fact Check Tools; free key (GOOGLE_FACTCHECK_API_KEY), no billing
   queries_per_post: 2
   results_per_query: 6
@@ -159,8 +169,12 @@ search:
   runs_per_hour: 3              # 2026-12-04: launchd StartInterval 1200 s (was 3600)
   metered_per_run_live_min: 4
   quotas:
-    serper: {lifetime: 2400, per_day: 34}   # 2,500 free ONCE; 34/day lasts ~70 days
-    tavily: {per_month: 950, per_day: 31}   # 1,000 free per month
+    # 2026-12-12: even spreading (budget.Quota). Serper had used 866 of 2,400 and at 34/day would run out ~26 Jan,
+    # before scoring ends on 5 Feb; Tavily had 763 December credits left that are lost at month end.
+    serper: {lifetime: 2400, spread_until: "2027-02-05", per_day: 60}   # 2,500 free ONCE
+    tavily: {per_month: 950, spread_month: true, per_day: 60}         # 1,000 free per month
+    exa: {per_month: 2400, spread_month: true, per_day: 120}          # $10/month free = 2,500 lite searches
+    langsearch: {per_day: 150}   # free plan's daily token allowance is unpublished; HTTP 429 stops it for the run
   quotas_test:                   # test mode until admission (lifetime Serper cap still applies)
     serper: {lifetime: 2400, per_day: 70}    # 2026-11-28 bar passed at 50 notes: back to 70 to save Serper for live scoring (push was 150-200)
     tavily: {per_month: 950, per_day: 60}    # 2026-11-28 back to 60 after the push
@@ -198,7 +212,9 @@ feed:
   skip_possibly_sensitive: true
   # 2026-12-04: live mode adds the big Community Notes languages. 35% of feed posts (29 Nov to 3 Dec) were not
   # English (ja 114, es 75, fr 27, pt 26). Prompts already write in the post's language (test mode did so).
-  languages: [en, ja, es, pt, fr, de]
+  # 2026-12-12: [] = every language (was en, ja, es, pt, fr, de: 11 posts skipped on 11-12 Dec, e.g. tr, ar, zh, ko).
+  # Non-English posts keep the stricter metered-search bar (search.min_triage_p_for_metered_non_en).
+  languages: []
   # 2026-12-04: 48 -> 24. Mining: AI notes written >24 h after the post get CRH half as often; posts reach the
   # feed at a median age of 6.6 h, so this only drops stale rechecks.
   max_post_age_hours: 24
@@ -225,6 +241,11 @@ gates:
   min_draft_confidence: 0.65
   min_verifier_p: 0.60
   min_claim_opinion_score: 0.0  # X evaluate_note score; calibrate once the bucket thresholds are known
+  # 2026-12-12: a draft scoring between -2.5 and 0 gets one rewrite of the same facts (address the claim directly,
+  # no opinion words), then lint, verify, the concern check and evaluate run again. 6 of ~150 posts on 11-12 Dec
+  # failed here at -0.46 to -1.95.
+  rewrite_on_low_claim_opinion: true
+  rewrite_min_claim_opinion: -2.5
   min_final_score: 0.55
   # 2026-12-07 (user OK): refuse a note that ignores a specific problem the requesters named (e.g. "this photo is
   # stolen") unless it corrects the post's own main claim. One extra verify-stage call, only for notes that passed
@@ -244,7 +265,7 @@ limits:
   writer_daily_limit: 10        # X's WL for a new writer; raise as X's limit grows (or auto from errors)
   test_mode_daily_cap: 60       # test notes per day (admission uses the 50 most recent)
   per_run_note_cap_test: 10     # test notes per run
-  per_run_note_cap: 2           # 2026-11-29: X allows 5/day at first, so spread them over hourly runs (was 5)
+  per_run_note_cap: 3           # 2026-12-12: 2 -> 3 (aim 10/day); 2026-11-29: X allowed 5/day, so spread them (was 5)
   max_posts_per_run: 60         # posts considered per run (triage is cheap, research is not)
   concurrency: 2                # posts in parallel; free-tier LLM TPM limits make more pointless
 

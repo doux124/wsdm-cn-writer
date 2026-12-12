@@ -7,6 +7,9 @@ Unmetered (no quota we need to ration):
 Metered free tiers (rationed per day so they last until 5 Feb):
   serper     Google results, 2,500 free queries ONCE (no card)       SERPER_API_KEY
   tavily     1,000 free credits per MONTH (no card), include_answer=false   TAVILY_API_KEY
+  exa        $10 free credit per MONTH (no card); "lite" search $4/1k = 2,500/month, no page contents   EXA_API_KEY
+  langsearch free plan, daily token allowance (unpublished; HTTP 429 when used up), 5 RPS   LANGSEARCH_API_KEY
+  (exa and langsearch added 2026-12-12; both plain retrieval, no LLM answers, so bonus-eligible per the contest FAQ)
 Excluded: Brave (needs a card since Feb 2026), any paid pack.
 """
 
@@ -27,8 +30,11 @@ from .models import SearchResult
 from .store import Store
 
 UA = "cnwriter/0.1 (Community Notes AI writer research; +https://communitynotes.x.com)"
-METERED = ("serper", "tavily")
-KEY_ENV = {"serper": "SERPER_API_KEY", "tavily": "TAVILY_API_KEY"}
+METERED = ("serper", "tavily", "exa", "langsearch")
+KEY_ENV = {"serper": "SERPER_API_KEY", "tavily": "TAVILY_API_KEY", "exa": "EXA_API_KEY",
+           "langsearch": "LANGSEARCH_API_KEY"}
+# HTTP codes meaning "no more queries from this provider for now" (out of credit, rate or daily allowance)
+_EXHAUSTED_HTTP = (402, 429)
 # Post languages with their own Wikipedia and Fact Check Tools coverage (feed.languages may add more)
 WIKI_LANGS = {"en", "ja", "es", "pt", "fr", "de", "it", "nl", "ko", "zh", "ar", "tr", "id", "pl"}
 
@@ -52,6 +58,7 @@ class SearchClient:
         self._gdelt_last = 0.0
         self.metered_per_run = int(cfg.get("metered_per_run", 10 ** 6))
         self._metered_this_run = 0
+        self._exhausted: set = set()  # providers that answered 402/429 this run
         self.query_log: List[Dict[str, Any]] = []
 
     # ---- public ------------------------------------------------------------------------------
@@ -72,6 +79,8 @@ class SearchClient:
         if self._metered_this_run >= self.metered_per_run:
             return []
         for p in self.metered:
+            if p in self._exhausted:
+                continue
             q = self.quotas.get(p)
             try:
                 if q:
@@ -83,11 +92,18 @@ class SearchClient:
             except QuotaExhausted:
                 continue
             except (requests.RequestException, KeyError, ValueError) as e:
+                status = getattr(getattr(e, "response", None), "status_code", None)
+                if status in _EXHAUSTED_HTTP:
+                    self._exhausted.add(p)
                 self.query_log.append({"provider": p, "query": query, "error": str(e)[:200]})
         return []
 
     def metered_left_today(self) -> float:
-        return sum((q.remaining() if q else float("inf")) for q in self.quotas.values()) if self.metered else 0
+        if not self.metered:
+            return 0
+        # a provider past today's share (e.g. a spread ration that shrank) counts as 0, not negative
+        return sum((max(0.0, q.remaining()) if q else float("inf")) for p, q in self.quotas.items()
+                   if p not in self._exhausted)
 
     def metered_available(self) -> bool:
         """True if a metered query may be sent now (per-run allowance and daily/lifetime rations)."""
@@ -128,6 +144,34 @@ class SearchClient:
         return [SearchResult(url=it["url"], title=it.get("title", ""), snippet=(it.get("content") or "")[:500],
                              date=it.get("published_date"), provider="tavily", rank=i)
                 for i, it in enumerate(r.json().get("results", [])[:n])]
+
+    def _exa(self, query: str, n: int) -> List[SearchResult]:
+        # "lite" is the cheapest type ($4/1k, up to 10 results); no `contents`, so no page text or highlights
+        # (we fetch the pages ourselves, which also checks they return 200)
+        r = self.session.post(
+            "https://api.exa.ai/search",
+            headers={"x-api-key": os.environ["EXA_API_KEY"], "Content-Type": "application/json"},
+            json={"query": query, "numResults": min(10, n), "type": self.cfg.get("exa_type", "lite")},
+            timeout=self.timeout_s,
+        )
+        r.raise_for_status()
+        return [SearchResult(url=it["url"], title=it.get("title") or "", snippet="",
+                             date=(it.get("publishedDate") or "")[:10] or None, provider="exa", rank=i)
+                for i, it in enumerate(r.json().get("results", [])[:n]) if it.get("url")]
+
+    def _langsearch(self, query: str, n: int) -> List[SearchResult]:
+        # snippets only (no full text), which keeps the token use against the daily allowance small
+        r = self.session.post(
+            "https://api.langsearch.com/v1/web-search",
+            headers={"Authorization": f"Bearer {os.environ['LANGSEARCH_API_KEY']}", "Content-Type": "application/json"},
+            json={"query": query, "count": min(10, n), "freshness": "noLimit"},
+            timeout=self.timeout_s,
+        )
+        r.raise_for_status()
+        rows = ((r.json().get("data") or {}).get("webPages") or {}).get("value") or []
+        return [SearchResult(url=it["url"], title=it.get("name") or "", snippet=(it.get("snippet") or "")[:500],
+                             date=(it.get("datePublished") or "")[:10] or None, provider="langsearch", rank=i)
+                for i, it in enumerate(rows[:n]) if it.get("url")]
 
     def _wikipedia(self, query: str, n: int, lang: Optional[str] = None) -> List[SearchResult]:
         # 2026-12-04: non-English posts search their own Wikipedia (queries are written in the post's language)

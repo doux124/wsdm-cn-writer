@@ -170,7 +170,35 @@ Answer with JSON:
   "misleading_tags": [one or more of: {TAGS}],
   "evidence_quotes": [{{"source_id": n, "quote": "a short phrase copied EXACTLY from that source that supports the note"}}],
   "confidence": number from 0 to 1 that raters from both sides will rate the note Helpful,
-  "rationale": "one sentence on why the post needs (or does not need) this note"}}"""
+  "rationale": "one sentence on why the post needs (or does not need) this note",
+  "follow_up_query": "only with NOT ENOUGH EVIDENCE: one short web search query that would find the missing fact \
+(names, place, date; in the language most likely to find it), else empty"}}"""
+
+
+def rewrite_prompt(p: PostWithContext, main_claim: str, note: str, evidence: List[Evidence], target: int) -> str:
+    """2026-12-12: X's evaluate endpoint scored the draft below 0 (it rewards notes that address the post's claim
+    directly and without opinion). One rewrite of the same facts, then every check runs again."""
+    return f"""A Community Note was drafted for the post below, but an automatic check predicts raters will not find it helpful: it does not address the post's specific claim directly enough, or it reads as opinion.
+
+Rewrite it:
+- The first sentence states the corrected fact about the post's specific claim, concretely (who, what, when, \
+numbers), e.g. "This video is from ...", "X said ..., not ...".
+- Plain factual statements only. No evaluative or loaded words (misleading, false claim, baseless, debunked, \
+conspiracy) unless a source uses them, no speculation, no first person, no hashtags, no URLs.
+- Use ONLY facts stated in the numbered sources. Do not add anything new.
+- Same language as the post. At most {target} characters.
+
+POST:
+{describe_post(p, include_requests=False)}
+
+Main claim to check: {main_claim}
+
+CURRENT NOTE: {note}
+
+SOURCES:
+{evidence_block(evidence)}
+
+Answer with JSON: {{"note": "the rewritten note, or empty if the sources cannot support a direct answer"}}"""
 
 
 def shorten_prompt(note: str, target: int, current: int = 0) -> str:

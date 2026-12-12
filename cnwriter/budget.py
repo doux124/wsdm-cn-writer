@@ -10,8 +10,10 @@ Free tiers cost nothing but have request/token/query quotas, tracked as usage co
 
 from __future__ import annotations
 
+import math
 import threading
-from typing import Dict, Optional
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Dict, Optional
 
 from .store import Store
 
@@ -105,18 +107,41 @@ class Quota:
     """Free-tier allowance for one provider key, e.g. 'llm:gemini:gemma-4-31b-it' or 'search:serper'.
 
     limits: {"per_day": int, "per_month": int, "lifetime": int}; missing keys mean unlimited.
+    Even spreading (2026-12-12), so a pool is neither lost at month end nor used up before the contest ends:
+      "spread_month": true          daily cap = what is left of this month's pool / days left in the month
+      "spread_until": "YYYY-MM-DD"  daily cap = what is left of the lifetime pool / days left until that date
+    Both count from the start of today (UTC) and round up; "per_day", if also given, stays a hard ceiling.
     """
 
-    def __init__(self, store: Store, key: str, limits: Optional[Dict[str, int]] = None):
+    def __init__(self, store: Store, key: str, limits: Optional[Dict[str, Any]] = None,
+                 today: Optional[date] = None):
         self.store = store
         self.key = key
         self.limits = limits or {}
+        self._today = today  # tests only
         self._lock = threading.Lock()
+
+    def spread_daily_cap(self) -> Optional[int]:
+        today = self._today or datetime.now(timezone.utc).date()
+        used_today = self.store.usage_today(self.key)
+        caps = []
+        if self.limits.get("spread_month") and "per_month" in self.limits:
+            last = (date(today.year + (today.month == 12), today.month % 12 + 1, 1) - timedelta(days=1))
+            left = self.limits["per_month"] - (self.store.usage_month(self.key) - used_today)
+            caps.append(math.ceil(max(0, left) / ((last - today).days + 1)))
+        if self.limits.get("spread_until") and "lifetime" in self.limits:
+            end = date.fromisoformat(str(self.limits["spread_until"]))
+            left = self.limits["lifetime"] - (self.store.usage_total(self.key) - used_today)
+            caps.append(math.ceil(max(0, left) / max(1, (end - today).days + 1)))
+        return min(caps) if caps else None
 
     def remaining(self) -> float:
         rem = float("inf")
         if "per_day" in self.limits:
             rem = min(rem, self.limits["per_day"] - self.store.usage_today(self.key))
+        spread = self.spread_daily_cap()
+        if spread is not None:
+            rem = min(rem, spread - self.store.usage_today(self.key))
         if "per_month" in self.limits:
             rem = min(rem, self.limits["per_month"] - self.store.usage_month(self.key))
         if "lifetime" in self.limits:

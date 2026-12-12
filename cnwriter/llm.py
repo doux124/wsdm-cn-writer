@@ -31,6 +31,7 @@ NO_VISION_NOTICE = ("\n\nIMPORTANT: this post's photos or video are NOT shown to
                     "depicts or does not show. You may state a fact about the media only when a source says it "
                     "(for example that a source identified the video as AI-generated or from an earlier event).")
 SAW_IMAGES_KEY = "_saw_images"  # set on a complete_json result when image URLs were offered: were they attached?
+PROVIDER_KEY = "_provider"  # 2026-12-12: set by MultiLLM on every result: the provider that answered
 
 
 def saw_images(messages: List[Dict[str, Any]]) -> bool:
@@ -329,6 +330,8 @@ class MultiLLM:
                     continue
             try:
                 out = p.complete_json(stage, system, user, image_urls)
+                if isinstance(out, dict):
+                    out[PROVIDER_KEY] = name
                 self.usage_log.extend(getattr(p, "usage_log", [])[-1:])
                 with self._lock:
                     self._fails[name] = 0

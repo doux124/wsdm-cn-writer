@@ -21,7 +21,7 @@ from . import prompts
 from .budget import Budget, BudgetExceeded, QuotaExhausted
 from .config import Config
 from .fetch import is_citable_domain
-from .llm import SAW_IMAGES_KEY
+from .llm import PROVIDER_KEY, SAW_IMAGES_KEY
 from .models import (Candidate, Draft, Evidence, MisleadingTag, PostOutcome, PostWithContext, SearchResult,
                      Triage, Verification)
 from .store import Store, utc_day
@@ -217,6 +217,8 @@ def _rank_results(ctx: RunContext, results: List[SearchResult]) -> List[SearchRe
         base = 0.0
         if r.provider == "factcheck":
             base += 3.0
+        if r.provider == "post_link":
+            base += 1.0  # 2026-12-12: the page the post itself links to (often the article it misreports)
         if d in prefer or any(d.endswith("." + x) for x in prefer):
             base += 2.0
         if d.endswith(".gov") or d.endswith(".mil") or d.endswith(".edu"):
@@ -253,6 +255,12 @@ def research(ctx: RunContext, p: PostWithContext, t: Triage) -> tuple[List[Evide
         link = s.get("source_link") or s.get("url")
         if link and "x.com/" not in link and "twitter.com/" not in link:
             results.append(SearchResult(url=link, title="(suggested by note requester)", provider="suggestion", rank=3))
+    # 2026-12-12: pages the post (or the post it quotes) links to; free, and often the article the post misreports.
+    # They are fetched with the other results but never count as "enough" and never unlock drafting on their own.
+    own = list(p.post.urls) + (list(p.quoted_post.urls) if p.quoted_post else [])
+    for link in own[: int(g("research.max_post_links", 3))]:
+        if link:
+            results.append(SearchResult(url=link, title="(linked in the post)", provider="post_link", rank=1))
 
     # 2) metered free tiers (Serper one-time 2,500, Tavily 1,000/month) only when still thin, and only for
     #    posts triage rates likely enough to need a note (every submitted note so far had p >= 0.7).
@@ -261,7 +269,8 @@ def research(ctx: RunContext, p: PostWithContext, t: Triage) -> tuple[List[Evide
     def enough() -> bool:
         # Wikipedia hits are often off-topic: only news/web/fact-check results count as "enough"
         # (requester suggestions are unverified, so they do not count either; it matches the old order)
-        return len([r for r in _rank_results(ctx, results) if r.provider not in ("wikipedia", "suggestion")]) >= min_cands
+        return len([r for r in _rank_results(ctx, results)
+                    if r.provider not in ("wikipedia", "suggestion", "post_link")]) >= min_cands
 
     status = "not_needed"
     if not enough():
@@ -313,6 +322,50 @@ def research(ctx: RunContext, p: PostWithContext, t: Triage) -> tuple[List[Evide
         if len(evidence) >= max_pages:
             break
     return evidence, status
+
+
+def follow_up_evidence(ctx: RunContext, p: PostWithContext, t: Triage, query: str,
+                       evidence: List[Evidence]) -> tuple[List[Evidence], bool]:
+    """2026-12-12: one more search for the fact the drafter said was missing (NOT ENOUGH EVIDENCE was the most common
+    refusal on the free chain: 37 of about 150 new posts on 11-12 Dec). Free sources first, then one metered query if
+    this run's allowance has any left. New pages are appended after the existing sources, which keep their numbers.
+    Returns (evidence, used_metered)."""
+    g = ctx.cfg.get_path
+    n_r = int(g("search.results_per_query", 6))
+    lang = (p.post.lang or "en").lower()
+    results: List[SearchResult] = ctx.search.search_free(query, n_r, lang=lang)
+    results += ctx.search.search_factchecks(query[:200], 4, lang=lang)
+    used = False
+    avail = getattr(ctx.search, "metered_available", None)
+    if avail is None or avail():
+        results += ctx.search.search_metered(query, n_r)
+        used = True
+    have = {e.url for e in evidence} | {e.final_url for e in evidence if e.final_url}
+    ranked = [r for r in _rank_results(ctx, results) if r.url not in have and r.provider != "wikipedia"]
+    max_new = int(g("research.follow_up_max_pages", 2))
+    max_chars = int(g("fetch.max_chars_per_page", 5000))
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        pages = list(pool.map(lambda r: (r, ctx.fetcher.fetch(r.url)), ranked[: max_new * 3]))
+    out = list(evidence)
+    added = 0
+    for r, page in pages:
+        if added >= max_new:
+            break
+        if page.get("status") != 200:
+            continue
+        text = page.get("text") or ""
+        if len(text) < 200 and len(r.snippet) < 80:
+            continue
+        excerpt = _best_excerpt(text, t, max_chars) if text else r.snippet
+        if r.snippet and r.snippet not in excerpt:
+            excerpt = f"(search snippet) {r.snippet}\n{excerpt}"
+        out.append(Evidence(
+            source_id=len(out) + 1, url=r.url, final_url=page.get("final_url") or r.url,
+            domain=domain_of(page.get("final_url") or r.url), title=(page.get("title") or r.title)[:200],
+            date=page.get("date") or r.date, excerpt=excerpt[:max_chars], provider=r.provider,
+            from_suggestion=r.provider == "suggestion"))
+        added += 1
+    return out, used
 
 
 _X_STATUS_RE = __import__("re").compile(r"(?:twitter\.com|x\.com)/(\w+)/status(?:es)?/(\d+)")
@@ -397,6 +450,8 @@ def draft(ctx: RunContext, p: PostWithContext, t: Triage, evidence: List[Evidenc
         evidence_quotes=[q for q in (raw.get("evidence_quotes") or []) if isinstance(q, dict)],
         rationale=str(raw.get("rationale", ""))[:300],
         saw_media=bool(raw.get(SAW_IMAGES_KEY, False)) if p.has_media else True,  # no image URLs: not seen
+        follow_up_query=str(raw.get("follow_up_query") or "").strip()[:150],
+        provider=str(raw.get(PROVIDER_KEY, "")),
     )
 
 
@@ -523,13 +578,18 @@ def build_candidate(ctx: RunContext, p: PostWithContext, t: Triage, d: Draft,
             return None, f"url_not_200:{u[:80]}"
 
     text = assemble_note(body, urls)
-    cos = None
-    try:
-        cos = ctx.x.evaluate_note(p.post.post_id, text)
-    except XApiError as e:
-        log.warning("evaluate_note failed for %s: %s", p.post.post_id, e)
-    if cos is not None and cos < float(gate(ctx, "min_claim_opinion_score", 0.0)):
-        return None, f"claim_opinion_low:{cos:.3f}"
+    cos = _evaluate(ctx, p, text)
+    thr = float(gate(ctx, "min_claim_opinion_score", 0.0))
+    first_cos = None
+    if cos is not None and cos < thr:
+        # 2026-12-12: one rewrite of the same facts when the score is low but not hopeless; every check runs again
+        rw = None
+        if gate(ctx, "rewrite_on_low_claim_opinion", False) and cos >= float(gate(ctx, "rewrite_min_claim_opinion", -2.5)):
+            rw = rewrite_for_claim_opinion(ctx, p, t, body, cited, urls, target, thr)
+        if rw is None:
+            return None, f"claim_opinion_low:{cos:.3f}"
+        first_cos = cos
+        body, text, cos, v = rw
 
     score = 0.35 * v.p_helpful + 0.25 * d.confidence + 0.15 * t.p_note_needed + 0.25 * (cos if cos is not None else 0.5)
     score -= penalty
@@ -539,13 +599,57 @@ def build_candidate(ctx: RunContext, p: PostWithContext, t: Triage, d: Draft,
                      draft_confidence=d.confidence, verifier_p=v.p_helpful, claim_opinion_score=cos,
                      triage_p=t.p_note_needed, score=round(score, 4),
                      checks={"lint": problems, "chars": counted_length(text), "demand": t.demand, "topic": t.topic,
-                             "domains": [domain_of(u) for u in urls], "rationale": d.rationale})
+                             "domains": [domain_of(u) for u in urls], "rationale": d.rationale,
+                             "claim_opinion_before_rewrite": first_cos})
     min_score = float(gate(ctx, "min_final_score", 0.55))
     if t.topic in (g("gates.risky_topics", []) or []):
         min_score += float(g("gates.risky_topic_extra", 0.10))  # mining: lowest CRH, highest CRNH topics
     if score < min_score:
         return None, f"low_final_score:{score:.2f}<{min_score:.2f}:{t.topic}"
     return cand, "ok"
+
+
+def _evaluate(ctx: RunContext, p: PostWithContext, text: str) -> Optional[float]:
+    try:
+        return ctx.x.evaluate_note(p.post.post_id, text)
+    except XApiError as e:
+        log.warning("evaluate_note failed for %s: %s", p.post.post_id, e)
+        return None
+
+
+def rewrite_for_claim_opinion(ctx: RunContext, p: PostWithContext, t: Triage, body: str, cited: List[Evidence],
+                              urls: List[str], target: int, thr: float) -> Optional[tuple]:
+    """Rewrite a note that X's evaluate endpoint scored below `thr`, then re-run lint, the media rule, the verifier,
+    the requesters' concern check and evaluate. Returns (body, text, score, verification) or None."""
+    raw = ctx.llm.complete_json("draft", prompts.SYSTEM, prompts.rewrite_prompt(p, t.main_claim, body, cited, target),
+                                image_urls(ctx, p))
+    new = normalise_body(str(raw.get("note") or ""))
+    if not new or new == body:
+        return None
+    ok, problems = lint_note(new, urls, target)
+    if not ok and any(pr.startswith(("too_long", "over_target")) for pr in problems):
+        raw2 = ctx.llm.complete_json("draft", prompts.SYSTEM,
+                                     prompts.shorten_prompt(new, target - 20, counted_length(assemble_note(new, urls))))
+        new = normalise_body(str(raw2.get("note", new)))
+        ok, problems = lint_note(new, urls, target)
+    if not ok:
+        return None
+    saw = bool(raw.get(SAW_IMAGES_KEY, False)) if p.has_media else True
+    if p.has_media and not saw and gate(ctx, "block_unseen_media_claims", True) and describes_media(new):
+        return None
+    v = verify(ctx, p, new, cited)
+    if not (v.supported and v.addresses_main_claim and not v.opinion_or_speculation and not v.harassment_risk
+            and not v.post_is_opinion_satire_or_joke and v.note_needed
+            and v.p_helpful >= float(gate(ctx, "min_verifier_p", 0.6))):
+        return None
+    if gate(ctx, "require_addresses_requests", True) and prompts.request_texts(p) \
+            and misses_requested_point(ctx, p, new) is not None:
+        return None
+    text = assemble_note(new, urls)
+    cos = _evaluate(ctx, p, text)
+    if cos is None or cos < thr:
+        return None
+    return new, text, cos, v
 
 
 def gate(ctx: "RunContext", key: str, default: Any) -> Any:
@@ -599,13 +703,25 @@ def process_post(ctx: RunContext, p: PostWithContext, t: Triage) -> PostOutcome:
             ctx.store.mark_post(pid, "research", "refused", "no_citable_evidence")
             return PostOutcome(post_id=pid, stage="research", decision="refused", reason="no_citable_evidence")
         d = draft(ctx, p, t, evidence)
+        details: Dict[str, Any] = {"drafter": d.provider, "n_evidence": len(evidence), "metered": metered,
+                                   "domains": sorted({e.domain for e in evidence})[:8]}
+        g = ctx.cfg.get_path
+        if (d.decision == "NOT ENOUGH EVIDENCE" and d.follow_up_query and g("research.follow_up", False)
+                and t.p_note_needed >= float(g("research.follow_up_min_p", 0.8))):
+            more, used = follow_up_evidence(ctx, p, t, d.follow_up_query, evidence)
+            details.update(follow_up=d.follow_up_query, follow_up_metered=used, follow_up_new=len(more) - len(evidence))
+            if len(more) > len(evidence):
+                evidence = more
+                d = draft(ctx, p, t, evidence)
+                details.update(drafter2=d.provider, decision2=d.decision)
         cand, reason = build_candidate(ctx, p, t, d, evidence)
         if ctx.shadow_llm is not None:
             ctx.shadow_queue.append(("draft", p, t, evidence, {"reason": reason, "text": cand.text if cand else None,
                                                                "score": cand.score if cand else None}))
         if cand is None:
             ctx.store.mark_post(pid, "gate", "refused", reason)
-            return PostOutcome(post_id=pid, stage="gate", decision="refused", reason=reason)
+            return PostOutcome(post_id=pid, stage="gate", decision="refused", reason=reason, details=details)
+        cand.checks.update({k: v for k, v in details.items() if k != "domains"})
         return PostOutcome(post_id=pid, stage="candidate", decision="candidate", reason="ok", candidate=cand)
     except (BudgetExceeded, QuotaExhausted):
         raise

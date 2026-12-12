@@ -453,3 +453,88 @@ def test_mediamass_is_never_evidence():
     avoid = load_config().get_path("fetch.avoid_domains", [])
     assert not is_citable_domain("https://en.mediamass.net/people/someone/deathhoax.html", avoid)
     assert is_citable_domain("https://www.snopes.com/fact-check/x/", avoid)
+
+
+def test_follow_up_search_when_draft_lacks_evidence(fixtures_dir, llm_responses):
+    # 2026-12-12: NOT ENOUGH EVIDENCE + a follow-up query -> one more search, new pages appended, one redraft
+    pid = "1993456789012345604"  # Springfield bicycle ban, p=0.6, fixture draft says NOT ENOUGH EVIDENCE
+    write = {"decision": "WRITE NOTE", "note": "The Riverton dam inspection found the structure sound, and no "
+             "evacuation orders were issued.", "source_ids": [2], "misleading_tags": ["factual_error"],
+             "evidence_quotes": [{"source_id": 2, "quote": "no evacuation orders were issued"}], "confidence": 0.8,
+             "rationale": "r"}
+    verify_ok = llm_responses["1993456789012345601"]["verify"]
+
+    def run(overrides):
+        ctx = make_ctx(fixtures_dir, llm_responses, overrides={
+            "search": {"min_triage_p_for_metered": 0.0}, **overrides})
+        ctx.search.data["dam inspection"] = [{"url": "https://news.example.com/riverton-dam", "title": "Dam",
+                                              "snippet": "", "provider": "fixture", "rank": 0}]
+        base = ctx.llm.responder
+
+        def responder(stage, user):
+            if f"Post ID: {pid}" in user and stage == "draft":
+                if "news.example.com/riverton-dam" in user:
+                    return write
+                return {**llm_responses[pid]["draft"], "follow_up_query": "riverton dam inspection evacuation"}
+            if f"Post ID: {pid}" in user and stage == "verify":
+                return verify_ok
+            return base(stage, user)
+
+        ctx.llm.responder = responder
+        out = [o for o in run_once(ctx)["outcomes"] if o["post_id"] == pid][-1]
+        drafts = [c for c in ctx.llm.calls if c["stage"] == "draft" and f"Post ID: {pid}" in c["user"]]
+        return out, len(drafts)
+
+    out, n = run({"research": {"follow_up": True, "follow_up_min_p": 0.5}})
+    assert out["decision"] == "dry_run" and "riverton-dam" in out["text"] and n == 2
+    # off, or triage p below the bar: no second search or draft
+    for research in ({"follow_up": False}, {"follow_up": True, "follow_up_min_p": 0.9}):
+        out, n = run({"research": research})
+        assert out["reason"].startswith("draft:NOT ENOUGH EVIDENCE") and n == 1, research
+        assert "follow_up" not in out["details"]
+
+
+def test_low_claim_opinion_gets_one_rewrite(fixtures_dir, llm_responses):
+    # 2026-12-12: a draft scoring just below the bar is rewritten once and must pass every check again
+    pid = "1993456789012345601"
+
+    def run(gates, rewritten_score=0.6, first_score=-1.0):
+        ctx = make_ctx(fixtures_dir, llm_responses, overrides={
+            "search": {"min_triage_p_for_metered": 0.0}, "gates": gates, "gates_test": {"min_claim_opinion_score": 0.0}})
+        ctx.x.evaluate_note = lambda post_id, text: rewritten_score if "Totality lasted" in text else first_score
+        base = ctx.llm.responder
+
+        def responder(stage, user):
+            if "automatic check predicts raters will not" in user:
+                return {"note": "Totality lasted about 82 minutes, not three days."}
+            return base(stage, user)
+
+        ctx.llm.responder = responder
+        out = [o for o in run_once(ctx)["outcomes"] if o["post_id"] == pid][-1]
+        asked = any("automatic check predicts raters will not" in c["user"] for c in ctx.llm.calls)
+        return out, asked
+
+    out, asked = run({"rewrite_on_low_claim_opinion": True})
+    assert asked and out["decision"] == "dry_run" and out["text"].startswith("Totality lasted")
+    assert out["claim_opinion"] == 0.6
+    out, asked = run({"rewrite_on_low_claim_opinion": True}, rewritten_score=-0.2)   # rewrite still low
+    assert asked and out["reason"] == "claim_opinion_low:-1.000"
+    out, asked = run({"rewrite_on_low_claim_opinion": True}, first_score=-3.0)       # below the rewrite floor
+    assert not asked and out["reason"] == "claim_opinion_low:-3.000"
+    out, asked = run({"rewrite_on_low_claim_opinion": False})
+    assert not asked and out["reason"] == "claim_opinion_low:-1.000"
+
+
+def test_post_links_are_fetched_as_evidence(fixtures_dir, llm_responses):
+    # 2026-12-12: the page a post links to is evidence, but never counts as "enough" to skip search
+    from cnwriter.models import Triage
+    from cnwriter.pipeline import fetch_feed, research
+    ctx = make_ctx(fixtures_dir, llm_responses, overrides={"search": {"min_triage_p_for_metered": 0.0}})
+    p = [x for x in fetch_feed(ctx) if x.post.post_id == "1993456789012345601"][0]
+    p.post.urls = ["https://news.example.com/riverton-dam", "https://x.com/someone/status/1"]
+    t = Triage(decision="RESEARCH", main_claim="lunar eclipse lasts three days",
+               search_queries=["lunar eclipse 2026 duration"], p_note_needed=0.9, topic="science")
+    evidence, _ = research(ctx, p, t)
+    by_url = {e.url: e.provider for e in evidence}
+    assert by_url.get("https://news.example.com/riverton-dam") == "post_link"
+    assert "https://x.com/someone/status/1" not in by_url
