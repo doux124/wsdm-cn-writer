@@ -538,3 +538,30 @@ def test_post_links_are_fetched_as_evidence(fixtures_dir, llm_responses):
     by_url = {e.url: e.provider for e in evidence}
     assert by_url.get("https://news.example.com/riverton-dam") == "post_link"
     assert "https://x.com/someone/status/1" not in by_url
+
+
+def test_pending_status_note_and_same_site_links(fixtures_dir, llm_responses):
+    # 2026-12-13: a note leading with "not yet ..." is refused; two links to one site count as one source
+    pid = "1993456789012345601"
+
+    def run(note, source_ids=(1,), gates=None):
+        ctx = make_ctx(fixtures_dir, llm_responses, overrides={"search": {"min_triage_p_for_metered": 0.0},
+                                                                "gates": gates or {}})
+        base = ctx.llm.responder
+
+        def responder(stage, user):
+            out = base(stage, user)
+            if stage == "draft" and f"Post ID: {pid}" in user and "Rewrite" not in user:
+                out = {**out, "note": note, "source_ids": list(source_ids)}
+            return out
+
+        ctx.llm.responder = responder
+        return [o for o in run_once(ctx)["outcomes"] if o["post_id"] == pid][-1]
+
+    out = run("NASA has not yet confirmed how long the eclipse will last. Totality will last about 82 minutes.")
+    assert out["reason"] == "pending_status_note"
+    out = run("NASA has not yet confirmed how long the eclipse will last.", gates={"block_pending_status_notes": False})
+    assert out["decision"] == "dry_run"
+    # the eclipse page cited twice under two ids: one link in the note
+    out = run("Totality will last about 82 minutes, not three days.", source_ids=(1, 1))
+    assert out["decision"] == "dry_run" and out["text"].count("https://") == 1

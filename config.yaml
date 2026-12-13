@@ -130,6 +130,9 @@ research:
   follow_up: true
   follow_up_min_p: 0.80          # triage p; the free_bonus metered bar is 0.80 too
   follow_up_max_pages: 2
+  # 2026-12-13: first day (12 Dec, 19 follow-ups): 0 notes, ~17 metered searches used while 21 fresh posts waited for
+  # search. Free sources only until Exa/LangSearch add capacity; then set true again.
+  follow_up_metered: false
   max_post_links: 3              # pages the post itself links to are fetched as evidence (never "enough" on their own)
 
 search:
@@ -245,6 +248,10 @@ gates:
   # no opinion words), then lint, verify, the concern check and evaluate run again. 6 of ~150 posts on 11-12 Dec
   # failed here at -0.46 to -1.95.
   rewrite_on_low_claim_opinion: true
+  # 2026-12-13: refuse notes whose first sentence rests on something NOT having happened or been confirmed
+  # ("not yet approved", "no official announcement", "there is no evidence"). Both Not Helpful notes were of
+  # this kind; see textutil.leads_with_pending_status.
+  block_pending_status_notes: true
   rewrite_min_claim_opinion: -2.5
   min_final_score: 0.55
   # 2026-12-07 (user OK): refuse a note that ignores a specific problem the requesters named (e.g. "this photo is

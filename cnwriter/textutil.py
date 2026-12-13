@@ -223,6 +223,38 @@ def describes_media(body: str) -> bool:
     return bool(_MEDIA_DESCRIPTION.search(body or ""))
 
 
+# 2026-12-13: notes whose main point is that something has NOT (yet) happened or been confirmed. Both of our Not Helpful
+# notes rest on absence or pending status (Massie "the bill is not named BAAJA"; Vasco "Al-Hilal has not yet approved
+# the loan deal", rated CRNH within ~12 h as the transfer moved on), and the mining found "there is no" / "no credible
+# reports" openers at 5-7% CRH, the lowest of any opener. Such statements also go stale within hours.
+_PENDING_STATUS = re.compile(r"""(?ix)
+    \bnot\s+yet\b | \b(?:has|have|had)\s+yet\s+to\b | \byet\s+to\s+be\b
+  | \b(?:has|have|had|was|were|is|are)\s+not\s+(?:yet\s+)?(?:been\s+)?(?:officially\s+)?
+      (?:confirmed|announced|approved|finali[sz]ed|completed|signed|released|verified)\b
+  | \b(?:hasn't|haven't|hadn't|wasn't|weren't|isn't|aren't)\s+(?:yet\s+)?(?:been\s+)?(?:officially\s+)?
+      (?:confirmed|announced|approved|finali[sz]ed|completed|signed|released|verified)\b
+  | \bno\s+(?:official|credible|reliable|public)\s+(?:confirmation|announcement|statement|reports?|sources?|evidence|records?)\b
+  | \bno\s+confirmation\b | \bunconfirmed\b
+  | \bthere\s+(?:is|are|was|were|has\s+been)\s+no\s+(?:evidence|records?|reports?|official|confirmation|indication)\b
+  | \bainda\s+n[ãa]o\b | \bn[ãa]o\s+h[áa]\s+confirma[çc][ãa]o\b | \bsem\s+confirma[çc][ãa]o\b
+  | \bn[ãa]o\s+(?:foi|foram)\s+(?:oficialmente\s+)?(?:confirmad|anunciad)\w*
+  | \ba[úu]n\s+no\b | \btodav[íi]a\s+no\b | \bno\s+hay\s+confirmaci[óo]n\b | \bsin\s+confirmaci[óo]n\b
+  | \bno\s+(?:ha|han)\s+sido\s+(?:oficialmente\s+)?(?:confirmad|anunciad)\w*
+  | \bpas\s+encore\b | \baucune\s+confirmation\b | \bnoch\s+nicht\b | \bkeine\s+best[äa]tigung\b
+  | \bnon\s+ancora\b | \bhen[üu]z\b
+  | まだ | 発表されていない | 確認されていない | 未確認 | 公式発表はな | 公式な発表はな
+""")
+_FIRST_SENTENCE = re.compile(r"^.*?(?:[.!?](?=\s|$)|[。！？]|$)", re.S)
+
+
+def leads_with_pending_status(body: str) -> bool:
+    """True if the note's FIRST sentence (its main point) says something has not happened, not yet been confirmed or
+    announced, or that there is no evidence or report. A note that leads with a concrete fact ("These images are
+    AI-generated. ... have not announced a pregnancy.") does not match."""
+    m = _FIRST_SENTENCE.match((body or "").strip())
+    return bool(m and _PENDING_STATUS.search(m.group(0)))
+
+
 def snowflake_ms(snowflake_id: str | int) -> int:
     """Milliseconds since epoch encoded in an X snowflake ID (posts and notes)."""
     return (int(snowflake_id) >> 22) + 1288834974657

@@ -25,7 +25,8 @@ from .llm import PROVIDER_KEY, SAW_IMAGES_KEY
 from .models import (Candidate, Draft, Evidence, MisleadingTag, PostOutcome, PostWithContext, SearchResult,
                      Triage, Verification)
 from .store import Store, utc_day
-from .textutil import (assemble_note, counted_length, describes_media, domain_of, lint_note, normalise_body, quote_found,
+from .textutil import (assemble_note, counted_length, describes_media, domain_of, leads_with_pending_status, lint_note,
+                       normalise_body, quote_found,
                        snowflake_ms)
 from .xapi import XApiError, parse_eligible_response
 
@@ -337,7 +338,7 @@ def follow_up_evidence(ctx: RunContext, p: PostWithContext, t: Triage, query: st
     results += ctx.search.search_factchecks(query[:200], 4, lang=lang)
     used = False
     avail = getattr(ctx.search, "metered_available", None)
-    if avail is None or avail():
+    if g("research.follow_up_metered", True) and (avail is None or avail()):
         results += ctx.search.search_metered(query, n_r)
         used = True
     have = {e.url for e in evidence} | {e.final_url for e in evidence if e.final_url}
@@ -502,7 +503,13 @@ def build_candidate(ctx: RunContext, p: PostWithContext, t: Triage, d: Draft,
     if not d.misleading_tags:
         return None, "no_tags"
     by_id = {e.source_id: e for e in evidence}
-    cited = [by_id[i] for i in d.source_ids if i in by_id][: int(g("gates.max_sources_cited", 2))]
+    cited = []
+    for i in d.source_ids:
+        # 2026-12-13: one link per site. The Vasco note (CRNH) cited the same dongqiudi story twice (de and en pages),
+        # which looks like two sources but is one.
+        if i in by_id and domain_of(by_id[i].final_url or by_id[i].url) not in {domain_of(e.final_url or e.url) for e in cited}:
+            cited.append(by_id[i])
+    cited = cited[: int(g("gates.max_sources_cited", 2))]
     if not cited:
         return None, "no_valid_source_ids"
 
@@ -533,6 +540,8 @@ def build_candidate(ctx: RunContext, p: PostWithContext, t: Triage, d: Draft,
     # Groq Qwen, which has no vision, wrote "The images show ..." about images it was never given).
     if p.has_media and not d.saw_media and gate(ctx, "block_unseen_media_claims", True) and describes_media(body):
         return None, "media_claim_without_vision"
+    if gate(ctx, "block_pending_status_notes", True) and leads_with_pending_status(body):
+        return None, "pending_status_note"  # 2026-12-13: see textutil.leads_with_pending_status
 
     v = verify(ctx, p, body, cited)
     if not v.supported:
@@ -636,6 +645,8 @@ def rewrite_for_claim_opinion(ctx: RunContext, p: PostWithContext, t: Triage, bo
         return None
     saw = bool(raw.get(SAW_IMAGES_KEY, False)) if p.has_media else True
     if p.has_media and not saw and gate(ctx, "block_unseen_media_claims", True) and describes_media(new):
+        return None
+    if gate(ctx, "block_pending_status_notes", True) and leads_with_pending_status(new):
         return None
     v = verify(ctx, p, new, cited)
     if not (v.supported and v.addresses_main_claim and not v.opinion_or_speculation and not v.harassment_risk

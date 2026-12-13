@@ -75,3 +75,18 @@ def test_describes_media_flags_what_the_media_shows_only():
                  "The total lunar eclipse on December 1, 2026 lasts about 82 minutes, not three days.",
                  ""):
         assert not describes_media(body), body
+
+
+def test_leads_with_pending_status():
+    # 2026-12-13: both Not Helpful notes rested on absence or pending status
+    from cnwriter.textutil import leads_with_pending_status as f
+    assert f("Vasco and the player's camp have agreed, but Al-Hilal has not yet approved the loan deal, ESPN reported.")
+    assert f("A Justiça concedeu liminar, mas não há confirmação de acordo com o Flamengo. O clube monitora a situação.")
+    assert f("No official announcement states that fans will be ejected. The tour page contains no such rule.")
+    assert f("There is no evidence that the mayor resigned. He spoke at a council meeting on 3 Dec.")
+    assert f("公式発表はなく、まだ確認されていない。")
+    # a concrete fact first passes, even with an absence statement later
+    assert not f("These images are AI-generated. Taylor Swift and Travis Kelce have not announced a pregnancy.")
+    assert not f("Titanium dioxide (E171) was banned in the EU from August 7, 2022, not 2028.")
+    assert not f("The video shows a campus debate, not a shooting. The claim that he was killed is false.")
+    assert not f("")
