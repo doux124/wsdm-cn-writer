@@ -183,7 +183,9 @@ search:
     tavily: {per_month: 950, per_day: 60}    # 2026-11-28 back to 60 after the push
 
 fetch:
-  max_pages_per_post: 3
+  # 2026-12-13: 3 -> 5. Search returns 6-12 results a post but drafts saw only 3 pages; 14 of 38 new posts on 13 Dec
+  # ended NOT ENOUGH EVIDENCE with 'sources discuss unrelated topics'. +2 pages is ~+800 tokens (Groq TPM 8K ok).
+  max_pages_per_post: 5
   max_chars_per_page: 1500        # keeps a draft request under ~4.5K tokens (Groq free TPM is 8K incl. output)
   timeout_s: 8
   # Domains that usually block bots or paywall: they tend to fail X's HTTP-200 URL check.
