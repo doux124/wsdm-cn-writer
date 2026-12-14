@@ -132,7 +132,8 @@ research:
   follow_up_max_pages: 2
   # 2026-12-13: first day (12 Dec, 19 follow-ups): 0 notes, ~17 metered searches used while 21 fresh posts waited for
   # search. Free sources only until Exa/LangSearch add capacity; then set true again.
-  follow_up_metered: false
+  # 2026-12-14: Exa + LangSearch keys added (about +80 to +150 searches a day), so on again.
+  follow_up_metered: true
   max_post_links: 3              # pages the post itself links to are fetched as evidence (never "enough" on their own)
 
 search:
