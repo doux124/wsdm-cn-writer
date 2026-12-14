@@ -156,7 +156,10 @@ search:
   min_triage_p_for_metered: 0.70
   # 2026-12-03: the first Not Helpful note (Massie/"BAAJA", us_politics) came from a p=0.70 post researched only
   # because of the lower bar. Risky topics (gates.risky_topics) keep the 0.75 bar.
-  min_triage_p_for_metered_risky: 0.75
+  # 2026-12-14: 0.75 -> 0.90. On free_bonus the chain floor (0.80) was above 0.75, so risky topics had no extra bar.
+  # Mining (247k AI notes): notes about politicians get 1.05% Not Helpful (10.8% of verdicts, vs 3.4% overall);
+  # Israel/Gaza/Iran 1.30% (14%). Both our Not Helpful notes were divisive topics (Massie; a Vasco transfer).
+  min_triage_p_for_metered_risky: 0.90
   # 2026-12-04: non-English posts are new in live mode, so they start at the stricter bar too.
   min_triage_p_for_metered_non_en: 0.75
   # 2026-12-07: per-chain floor on the bars above. Shadow logs (4-7 Dec, 180 posts triaged by both chains): the free_bonus
@@ -262,7 +265,7 @@ gates:
   # everything else on posts whose requests carry text.
   require_addresses_requests: true
   require_quote_match: true     # at least one evidence quote must appear verbatim in a fetched source
-  risky_topics: [war_conflict, us_politics, immigration]   # mining: CRH 8.0-8.5%, CRNH up to 1.3%
+  risky_topics: [war_conflict, us_politics, politics, immigration]   # mining: CRH 8.0-8.6%, CRNH up to 1.3%
   risky_topic_extra: 0.10       # added to min_final_score on those topics
   max_sources_cited: 3
   # 2026-11-29: a note whose ONLY links are on these hosts is refused (live dry run cited just a YouTube Short)

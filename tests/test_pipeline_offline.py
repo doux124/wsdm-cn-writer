@@ -294,6 +294,20 @@ def test_risky_topic_keeps_higher_metered_bar(fixtures_dir, llm_responses):
         assert out["reason"].startswith("low_p_thin_free_evidence") is skipped, (topic, out["reason"])
 
 
+def test_politics_outside_us_is_risky_at_the_config_bar(fixtures_dir, llm_responses):
+    # 2026-12-14: "politics" (politicians outside the US) joins the risky topics, and the risky bar (0.90) sits
+    # above the free_bonus floor (0.80), so a p=0.85 post on a divisive topic gets no metered search
+    import copy
+    pid = "1993456789012345604"
+    for topic, skipped in (("politics", True), ("us_politics", True), ("sports", False)):
+        resp = copy.deepcopy(llm_responses)
+        resp[pid]["triage"].update(p_note_needed=0.85, topic=topic)
+        ctx = make_ctx(fixtures_dir, resp)
+        s = run_once(ctx)
+        out = [o for o in s["outcomes"] if o["post_id"] == pid][0]
+        assert out["reason"].startswith("low_p_thin_free_evidence") is skipped, (topic, out["reason"])
+
+
 def test_multillm_stage_order():
     from cnwriter.llm import MultiLLM
 

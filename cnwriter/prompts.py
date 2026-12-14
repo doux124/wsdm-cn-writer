@@ -32,8 +32,9 @@ STYLE_FINDINGS = """\
 - Short is safer: one or two sentences, 80-200 characters. Notes near 280 characters get rated Not Helpful 3x as often.
 - Two or three independent sources that each confirm the key fact cut the Not Helpful rate (1 link 0.9%, 2 links 0.4%,
   3 links 0.1%). Cite one source only if it is the primary source (the original video, document, record or statement).
-- Political and war topics (US politics, immigration, Israel/Gaza/Iran) are rated Helpful least often and Not Helpful
-  most often: on those, write only when the facts are unambiguous and the sources are trusted across the spectrum.
+- Political and war topics (politicians anywhere, US politics, immigration, Israel/Gaza/Iran) are rated Helpful least
+  often and Not Helpful most often (notes about politicians: 1 in 10 verdicts is Not Helpful, 3x the average): on those,
+  write only when the facts are unambiguous and the sources are trusted across the spectrum.
 """
 
 SYSTEM = """You write Community Notes for X. A Community Note is short, neutral added context that helps \
@@ -104,6 +105,9 @@ Classify what readers want: "A" accuracy dispute, "B" missing context, "C" prove
 from somewhere else, who is really shown). Provenance and identification notes ("The video shows X, not Y", "The image is \
 AI-generated") are the ones raters across the spectrum most often find Helpful; notes that can only say "there is no \
 evidence" are rarely Helpful, so give those a low p_note_needed unless an authoritative source explicitly refutes the claim.
+Sports transfer, contract and signing rumours, and fan disputes (which club, player, idol or band is better, or what they \
+will do next) are rated Helpful about half as often as other notes: give them a low p_note_needed unless the post's \
+media is miscaptioned, old or AI-generated, or a quote or official statement in it is fabricated.
 
 Write 1 to 3 short web search queries (like a skilled fact-checker would type into Google; use the post's language,
 plus one English query if the topic is international) that would find \
@@ -115,8 +119,9 @@ is viral.
 Answer with JSON:
 {{"decision": "RESEARCH" or "SKIP", "skip_reason": "short reason or empty", "demand": "A" or "B" or "C",
   "main_claim": "the single most important checkable claim, one sentence", "search_queries": ["...", "..."],
-  "topic": one of "media_provenance", "us_politics", "war_conflict", "immigration", "health", "crime", "economy",
-           "sports", "entertainment", "science", "tech", "other",
+  "topic": one of "media_provenance", "us_politics", "politics" (politicians, parties and elections outside the US),
+           "war_conflict", "immigration", "health", "crime", "economy", "sports", "entertainment", "science", "tech",
+           "other",
   "p_note_needed": number from 0 to 1 (how likely the post is materially misleading AND a well-sourced note can show it)}}"""
 
 
