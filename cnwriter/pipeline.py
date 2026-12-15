@@ -26,7 +26,7 @@ from .models import (Candidate, Draft, Evidence, MisleadingTag, PostOutcome, Pos
                      Triage, Verification)
 from .store import Store, utc_day
 from .textutil import (assemble_note, counted_length, describes_media, domain_of, leads_with_pending_status, lint_note,
-                       normalise_body, quote_found,
+                       is_homepage_url, normalise_body, quote_found,
                        snowflake_ms)
 from .xapi import XApiError, parse_eligible_response
 
@@ -509,6 +509,12 @@ def build_candidate(ctx: RunContext, p: PostWithContext, t: Triage, d: Draft,
         # which looks like two sources but is one.
         if i in by_id and domain_of(by_id[i].final_url or by_id[i].url) not in {domain_of(e.final_url or e.url) for e in cited}:
             cited.append(by_id[i])
+    if gate(ctx, "drop_homepage_sources", True):
+        # 2026-12-15: a front page cannot back a specific claim; drop it, and refuse a note left with no other source
+        n_before = len(cited)
+        cited = [e for e in cited if not is_homepage_url(e.final_url or e.url)]
+        if n_before and not cited:
+            return None, "homepage_sources_only"
     cited = cited[: int(g("gates.max_sources_cited", 2))]
     if not cited:
         return None, "no_valid_source_ids"

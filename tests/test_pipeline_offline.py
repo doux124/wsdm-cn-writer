@@ -652,3 +652,16 @@ def test_run_time_budget_defers_work_and_still_logs(fixtures_dir, llm_responses)
     s2 = run_once(ctx)
     assert "triage" in calls
     assert s2["candidates"] > 0 or any(o.get("stage") in ("research", "gate") for o in s2["outcomes"])
+
+
+def test_homepage_only_sources_are_refused(fixtures_dir, llm_responses, monkeypatch):
+    import cnwriter.pipeline as pl
+    pid = "1993456789012345601"
+    ctx = make_ctx(fixtures_dir, llm_responses, overrides={"search": {"min_triage_p_for_metered": 0.0}})
+    monkeypatch.setattr(pl, "is_homepage_url", lambda u: True)
+    out = [o for o in run_once(ctx)["outcomes"] if o["post_id"] == pid][-1]
+    assert out["reason"] == "homepage_sources_only"
+    ctx = make_ctx(fixtures_dir, llm_responses, overrides={"search": {"min_triage_p_for_metered": 0.0},
+                                                            "gates": {"drop_homepage_sources": False}})
+    out = [o for o in run_once(ctx)["outcomes"] if o["post_id"] == pid][-1]
+    assert out["decision"] == "dry_run"

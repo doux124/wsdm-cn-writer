@@ -116,6 +116,19 @@ def domain_of(url: str) -> str:
     return host
 
 
+_HOME_PATHS = {"", "index.html", "index.htm", "index.php", "home", "en", "es", "pt", "fr", "de", "ja", "ko"}
+
+
+def is_homepage_url(url: str) -> bool:
+    """A site's front page (no article path, no query): it cannot support a specific claim.
+    2026-12-15: live note 2132769778809106668 cited only the front page of the site the post promoted."""
+    try:
+        u = urlparse(url)
+    except ValueError:
+        return False
+    return not u.query and u.path.strip("/").lower() in _HOME_PATHS
+
+
 def assemble_note(body: str, urls: List[str]) -> str:
     """Note body, blank line, then one URL per line (the layout X's own writer uses)."""
     body = normalise_body(body)

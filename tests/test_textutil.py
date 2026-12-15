@@ -90,3 +90,13 @@ def test_leads_with_pending_status():
     assert not f("Titanium dioxide (E171) was banned in the EU from August 7, 2022, not 2028.")
     assert not f("The video shows a campus debate, not a shooting. The claim that he was killed is false.")
     assert not f("")
+
+
+def test_is_homepage_url():
+    from cnwriter.textutil import is_homepage_url
+    for u in ("https://vendedorquenoduerme.vercel.app/", "https://example.com", "https://www.example.com/en/",
+              "https://example.com/index.html"):
+        assert is_homepage_url(u), u
+    for u in ("https://theancientsky.com/science/ai-money-bot-scams/", "https://example.com/?p=123",
+              "https://www.pyramidsolver.com/anomalies/149"):
+        assert not is_homepage_url(u), u
