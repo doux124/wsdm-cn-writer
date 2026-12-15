@@ -259,7 +259,12 @@ class ChatLLM:
                     usage.get("prompt_tokens", 0) * self.price_in + usage.get("completion_tokens", 0) * self.price_out)
                 self.usage_log.append({"stage": stage, "provider": self.name, "model": model, "usage": usage,
                                        "usd": actual, "billing": self.billing})
-                text = (data.get("choices") or [{}])[0].get("message", {}).get("content") or ""
+                choice = (data.get("choices") or [{}])[0]
+                text = choice.get("message", {}).get("content") or ""
+                if not text.strip():
+                    # 2026-12-15: Gemma 31B answered '' in a run that then stopped; say why (length? safety?)
+                    raise LLMError(f"{self.name} empty reply (finish_reason={choice.get('finish_reason')!r}, "
+                                   f"usage={usage})")
                 out = extract_json(text)
                 if isinstance(out, dict) and image_urls:
                     out[SAW_IMAGES_KEY] = saw_images(messages)

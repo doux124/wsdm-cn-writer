@@ -120,3 +120,21 @@ def test_tpm_counts_output_only_where_the_provider_does(monkeypatch):
         llm.complete_json("triage", "sys", "user")
         est = llm._est_tokens(llm._messages("sys", "user", None))
         assert seen[-1] == est + want_out
+
+
+def test_empty_reply_names_its_finish_reason(monkeypatch):
+    import pytest
+    from cnwriter.llm import ChatLLM, LLMError
+
+    class R:
+        status_code = 200
+
+        def json(self):
+            return {"choices": [{"message": {"content": ""}, "finish_reason": "length"}],
+                    "usage": {"completion_tokens": 4000}}
+
+    llm = ChatLLM({"base_url": "https://example.invalid", "models": {"draft": "m"}, "billing": "free",
+                   "retries": 0, "max_output_tokens": {"draft": 500}}, {}, api_key="k", name="t")
+    monkeypatch.setattr(llm.session, "post", lambda *a, **k: R())
+    with pytest.raises(LLMError, match=r"empty reply \(finish_reason='length'"):
+        llm.complete_json("draft", "sys", "user")
