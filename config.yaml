@@ -297,6 +297,10 @@ limits:
   # 2026-12-15: reuse a post's triage for this long (posts older than 24 h leave the queue anyway); 0 = off.
   # 14 Dec: 79 of 249 triages repeated an earlier one (posts deferred for search, runs that stopped).
   triage_cache_hours: 30
+  # 2026-12-15: no new triage or research after this many seconds; the run submits what is ready and logs. 0 = off.
+  # A run on the slow free chain (one research batch took 11-18 min) hit the Actions job timeout and was killed
+  # with no summary. Leaves headroom for the batch in progress before the job's timeout-minutes.
+  run_time_budget_s: 2700
 
 budget:
   # CASH (out of pocket). User rule: $0. Any call with a cash price is refused before it is sent.

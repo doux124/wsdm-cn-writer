@@ -45,7 +45,7 @@ jobs:
   write:
     if: github.event_name == 'workflow_dispatch' || vars.CNW_CLOUD_LIVE == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 70
+    timeout-minutes: 85   # the writer stops starting work at limits.run_time_budget_s (45 min); this is the backstop
     permissions:
       contents: write   # only to read the DRAFT release that holds the encrypted seed (drafts are never public)
       actions: write    # to start the next run (Chain next run)
@@ -53,6 +53,7 @@ jobs:
       MODE: ${{ github.event_name == 'schedule' && 'live' || inputs.mode }}
       PROFILE: ${{ inputs.profile || vars.CNW_PROFILE || 'free_bonus' }}
       MAX_POSTS: ${{ inputs.max_posts || '60' }}
+      PYTHONUNBUFFERED: "1"   # 2026-12-15: a killed run lost all its buffered output
     steps:
       - name: Note the start time
         run: echo "STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"

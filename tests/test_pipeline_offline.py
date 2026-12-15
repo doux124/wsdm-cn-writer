@@ -629,3 +629,26 @@ def test_research_continues_when_triage_runs_out(fixtures_dir, llm_responses):
     assert s.get("triage_stopped", "").startswith("budget/quota")
     assert not s.get("stopped")
     assert any(o.get("stage") in ("research", "gate", "submit") for o in s["outcomes"]) or s["candidates"] > 0
+
+
+def test_run_time_budget_defers_work_and_still_logs(fixtures_dir, llm_responses):
+    ctx = make_ctx(fixtures_dir, llm_responses, overrides={"limits": {"run_time_budget_s": 1e-6}})
+    calls = []
+    inner = ctx.llm.complete_json
+
+    def counting(stage, system, user, image_urls=None):
+        calls.append(stage)
+        return inner(stage, system, user, image_urls)
+
+    ctx.llm.complete_json = counting
+    s = run_once(ctx)
+    assert calls == []                                 # out of time before any model call
+    assert s["triage_deferred_time"] > 0
+    assert "seconds" in s and s["candidates"] == 0     # the run still finished and logged
+    assert not [o for o in s["outcomes"] if o.get("stage") in ("triage", "research", "gate")]
+    marked = ctx.store.conn.execute("SELECT COUNT(*) FROM posts WHERE stage IN ('triage','research','gate')").fetchone()[0]
+    assert marked == 0                                 # nothing marked: the next run picks the posts up
+    ctx.cfg["limits"]["run_time_budget_s"] = 0         # next run, no limit: the same posts are processed
+    s2 = run_once(ctx)
+    assert "triage" in calls
+    assert s2["candidates"] > 0 or any(o.get("stage") in ("research", "gate") for o in s2["outcomes"])

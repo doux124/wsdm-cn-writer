@@ -741,6 +741,9 @@ def process_post(ctx: RunContext, p: PostWithContext, t: Triage) -> PostOutcome:
         return PostOutcome(post_id=pid, stage="error", decision="error", reason=str(e)[:300])
 
 
+_OUT_OF_TIME = "run_time_budget"
+
+
 def run_once(ctx: RunContext, max_posts: Optional[int] = None) -> Dict[str, Any]:
     g = ctx.cfg.get_path
     t0 = time.time()
@@ -778,6 +781,14 @@ def run_once(ctx: RunContext, max_posts: Optional[int] = None) -> Dict[str, Any]
         summary["metered_allowance"] = s.metered_per_run
 
     workers = max(1, int(g("limits.concurrency", 4)))
+    # 2026-12-15: after this many seconds no new triage or research starts; what is ready is submitted and the run
+    # log is written. A slow free chain (Gemma thinking, Qwen out of tokens) ran a run into the 70-min job timeout:
+    # killed mid-research, no summary, buffered output lost. Posts not reached stay unmarked for the next run.
+    budget_s = float(g("limits.run_time_budget_s", 0) or 0)
+    deadline = (t0 + budget_s) if budget_s > 0 else None
+
+    def _out_of_time() -> bool:
+        return deadline is not None and time.time() >= deadline
 
     # Stage 1: triage everything new (cheap, no tools), a few posts at a time.
     # 2026-12-15: a post's triage is cached, so a post deferred to a later run (search share, a run that stopped,
@@ -787,6 +798,8 @@ def run_once(ctx: RunContext, max_posts: Optional[int] = None) -> Dict[str, Any]
         ctx.store.purge_triage(cache_s)
 
     def _triage_one(p: PostWithContext):
+        if _out_of_time():
+            return p, None, _OUT_OF_TIME
         try:
             t = triage(ctx, p)
             if cache_s > 0:
@@ -802,7 +815,9 @@ def run_once(ctx: RunContext, max_posts: Optional[int] = None) -> Dict[str, Any]
     def _take(p: PostWithContext, t: Optional[Triage], err: Optional[str]) -> None:
         if ctx.shadow_llm is not None and t is not None:
             ctx.shadow_queue.append(("triage", p, t, None, None))
-        if err is not None:
+        if err == _OUT_OF_TIME:
+            summary["triage_deferred_time"] = summary.get("triage_deferred_time", 0) + 1
+        elif err is not None:
             summary["outcomes"].append({"post_id": p.post.post_id, "stage": "triage", "decision": "error",
                                         "reason": err})
         elif t.decision != "RESEARCH" or t.p_note_needed < float(gate(ctx, "min_triage_p", 0.45)):
@@ -845,6 +860,9 @@ def run_once(ctx: RunContext, max_posts: Optional[int] = None) -> Dict[str, Any]
         with ThreadPoolExecutor(max_workers=workers) as pool:
             for i in range(0, len(triaged), workers):
                 if len(candidates) >= want or summary.get("stopped"):
+                    break
+                if _out_of_time():
+                    summary["research_deferred_time"] = len(triaged) - i
                     break
                 batch = triaged[i:i + workers]
                 for (p_, t), out in zip(batch, pool.map(lambda pt: process_post(ctx, pt[0], pt[1]), batch)):
