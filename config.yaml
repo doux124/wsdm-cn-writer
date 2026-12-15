@@ -60,9 +60,11 @@ profiles:
     json_mode: none             # JSON parsed from text; Gemma on the Gemini API may not support JSON mode
     system_role: true
     # Not published; forum reports for Gemma 4 free tier: ~30 RPM, ~14-16K input TPM, 1,500 or 14,400 RPD.
-    retries: 1                  # free tier often returns 503 "high demand"; the chain circuit-breaks after 2 fails
-    timeout_s: 60
-    backoff_s: 10
+    # 2026-12-15: timeout 60 -> 150 s, retries 1 -> 2, backoff 10 -> 15 s. Gemma 4 always reasons first: 31B took 42 s
+    # to answer "Reply OK.", so 60 s cut off real triage and draft calls ("Read timed out"), which tripped the circuit.
+    retries: 2                  # free tier often returns 503 "high demand" ("usually temporary"); circuit after 2 fails
+    timeout_s: 150
+    backoff_s: 15
     limits: {rpm: 25, tpm: 13000, rpd: 1400, max_wait_s: 150}
   gemini_gemma26:               # same API, separate per-model quota; 25.2B total / 3.8B active MoE
     base_url: https://generativelanguage.googleapis.com/v1beta/openai
@@ -73,9 +75,11 @@ profiles:
     image_mode: data_url
     json_mode: none
     system_role: true
-    retries: 1                  # free tier often returns 503 "high demand"; the chain circuit-breaks after 2 fails
-    timeout_s: 60
-    backoff_s: 10
+    # 2026-12-15: timeout 60 -> 150 s, retries 1 -> 2, backoff 10 -> 15 s. Gemma 4 always reasons first: 31B took 42 s
+    # to answer "Reply OK.", so 60 s cut off real triage and draft calls ("Read timed out"), which tripped the circuit.
+    retries: 2                  # free tier often returns 503 "high demand" ("usually temporary"); circuit after 2 fails
+    timeout_s: 150
+    backoff_s: 15
     limits: {rpm: 25, tpm: 13000, rpd: 1400, max_wait_s: 150}
   openrouter_free_gemma31:      # OpenRouter ":free" variant: 20 RPM, 50 requests/day with $0 purchased
     base_url: https://openrouter.ai/api/v1
@@ -85,7 +89,7 @@ profiles:
     vision: true
     json_mode: json_object
     limits: {rpm: 15, rpd: 45, max_wait_s: 90}
-  groq_qwen27:                  # Groq free plan (no card): Qwen3.8-27B dense, 30 RPM, 1K RPD, 8K TPM, 200K TPD
+  groq_qwen27:                  # Groq free plan (no card): Qwen3.8-27B dense; 15 Dec: 10 RPM, 100 RPD, 8K TPM, 200K TPD
     base_url: https://api.groq.com/openai/v1
     api_key_env: GROQ_API_KEY
     billing: free
@@ -93,7 +97,9 @@ profiles:
     vision: false
     json_mode: json_object
     # measured 2026-11-26 from x-ratelimit headers: 1,000 requests/day, 8,000 tokens/min (input + max_tokens)
-    limits: {rpm: 25, tpm: 7600, rpd: 950, tpd: 190000, max_wait_s: 600}   # waiting on Groq beats failing over
+    # 2026-12-15 headers: Groq cut the free plan to 100 requests/day per model (refilled about 1 per 14.4 min);
+    # docs table: 10 RPM, 8K TPM, 200K TPD. 14-15 Dec runs hit 429 "requests per day (RPD): Limit 100".
+    limits: {rpm: 9, tpm: 7600, rpd: 95, tpd: 190000, max_wait_s: 600}   # waiting on Groq beats failing over
     # Groq counts max_tokens against TPM: keep output caps small and switch Qwen's thinking off
     max_output_tokens: {triage: 600, draft: 1000, verify: 600}
     extra_body: {reasoning_effort: none}
@@ -104,7 +110,7 @@ profiles:
     models: {triage: openai/gpt-oss-20b, draft: openai/gpt-oss-20b, verify: openai/gpt-oss-20b}
     vision: false
     json_mode: json_object
-    limits: {rpm: 25, tpm: 7600, rpd: 950, tpd: 190000, max_wait_s: 600}
+    limits: {rpm: 9, tpm: 7600, rpd: 95, tpd: 190000, max_wait_s: 600}   # 2026-12-15: Groq free plan 100 RPD, 10 RPM
     max_output_tokens: {triage: 1000, draft: 1500, verify: 1000}   # reasoning tokens count as output
     extra_body: {reasoning_effort: low}
   xai_grok:                     # TEST MODE ONLY. Organiser Grok credits (not cash): capped by budget.*_llm_credits_usd.
