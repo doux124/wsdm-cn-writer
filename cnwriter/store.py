@@ -1,7 +1,10 @@
 """Local state (SQLite): spend ledger, posts already handled, notes submitted.
 
 Only IDs, decisions, costs and our own note text are stored. No post text is persisted, so the
-state file can be cached between GitHub Actions runs without keeping X content around.
+state file can be cached between GitHub Actions runs without keeping X content around. The one
+exception (2026-12-15) is the triage cache: the model's one-line summary of a post's main claim and its
+search queries, kept for at most `limits.triage_cache_hours` so a post deferred to a later run is not
+triaged again, then purged.
 """
 
 from __future__ import annotations
@@ -45,6 +48,11 @@ CREATE TABLE IF NOT EXISTS notes (
     meta TEXT
 );
 CREATE INDEX IF NOT EXISTS notes_day ON notes(day, test_mode, dry_run);
+CREATE TABLE IF NOT EXISTS triage_cache (
+    post_id TEXT PRIMARY KEY,
+    ts REAL NOT NULL,
+    data TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS usage (
     day TEXT NOT NULL,
     month TEXT NOT NULL,
@@ -174,6 +182,26 @@ class Store:
                 (post_id, now, now, stage, decision, reason[:500]),
             )
             self.conn.commit()
+
+    # ---- triage cache (2026-12-15) ---------------------------------------------------------------
+    def put_triage(self, post_id: str, data: Dict[str, Any]) -> None:
+        with self._lock:
+            self.conn.execute("INSERT OR REPLACE INTO triage_cache VALUES (?,?,?)",
+                              (post_id, time.time(), json.dumps(data)))
+            self.conn.commit()
+
+    def get_triage(self, post_id: str, max_age_s: float) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self.conn.execute("SELECT ts, data FROM triage_cache WHERE post_id=?", (post_id,)).fetchone()
+        if not row or time.time() - row[0] > max_age_s:
+            return None
+        return json.loads(row[1])
+
+    def purge_triage(self, max_age_s: float) -> int:
+        with self._lock:
+            n = self.conn.execute("DELETE FROM triage_cache WHERE ts < ?", (time.time() - max_age_s,)).rowcount
+            self.conn.commit()
+        return n
 
     # ---- notes -------------------------------------------------------------------------------
     def add_note(self, post_id: str, note_id: Optional[str], text: str, test_mode: bool, dry_run: bool,

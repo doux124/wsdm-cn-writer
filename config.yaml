@@ -36,6 +36,13 @@ chain_vision_first:
   free_bonus:
     draft: [gemini_gemma31]
 
+# 2026-12-15: providers never used for a stage. 14 Dec: AI Studio Gemma answered 503 from 13:47 UTC, triage fell
+# over to Groq and used up gpt-oss-20b AND Qwen (189K of 190K tokens each), so every run stopped for 10 h.
+# Qwen is the first drafter for text posts and the first verifier: triage may not spend its tokens.
+chain_stage_skip:
+  free_bonus:
+    triage: [groq_qwen27]
+
 # 2026-12-04: shadow-test the official-scoring chain while Grok writes the live notes (until 12 Dec).
 shadow:
   enabled: true
@@ -281,6 +288,9 @@ limits:
   per_run_note_cap: 3           # 2026-12-12: 2 -> 3 (aim 10/day); 2026-11-29: X allowed 5/day, so spread them (was 5)
   max_posts_per_run: 60         # posts considered per run (triage is cheap, research is not)
   concurrency: 2                # posts in parallel; free-tier LLM TPM limits make more pointless
+  # 2026-12-15: reuse a post's triage for this long (posts older than 24 h leave the queue anyway); 0 = off.
+  # 14 Dec: 79 of 249 triages repeated an earlier one (posts deferred for search, runs that stopped).
+  triage_cache_hours: 30
 
 budget:
   # CASH (out of pocket). User rule: $0. Any call with a cash price is refused before it is sent.

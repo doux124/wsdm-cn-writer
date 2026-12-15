@@ -780,32 +780,60 @@ def run_once(ctx: RunContext, max_posts: Optional[int] = None) -> Dict[str, Any]
     workers = max(1, int(g("limits.concurrency", 4)))
 
     # Stage 1: triage everything new (cheap, no tools), a few posts at a time.
+    # 2026-12-15: a post's triage is cached, so a post deferred to a later run (search share, a run that stopped,
+    # research cut short) is not triaged again. 14 Dec: 79 of 249 triages repeated an earlier one.
+    cache_s = float(g("limits.triage_cache_hours", 30)) * 3600
+    if cache_s > 0:
+        ctx.store.purge_triage(cache_s)
+
     def _triage_one(p: PostWithContext):
         try:
-            return p, triage(ctx, p), None
+            t = triage(ctx, p)
+            if cache_s > 0:
+                ctx.store.put_triage(p.post.post_id, t.model_dump())
+            return p, t, None
         except (BudgetExceeded, QuotaExhausted):
             raise
         except Exception as e:  # noqa: BLE001 - LLM/parse failure on one post: skip it this run
             return p, None, str(e)[:200]
 
     triaged: List[tuple] = []
+
+    def _take(p: PostWithContext, t: Optional[Triage], err: Optional[str]) -> None:
+        if ctx.shadow_llm is not None and t is not None:
+            ctx.shadow_queue.append(("triage", p, t, None, None))
+        if err is not None:
+            summary["outcomes"].append({"post_id": p.post.post_id, "stage": "triage", "decision": "error",
+                                        "reason": err})
+        elif t.decision != "RESEARCH" or t.p_note_needed < float(gate(ctx, "min_triage_p", 0.45)):
+            reason = t.skip_reason or f"triage_p:{t.p_note_needed:.2f}"
+            ctx.store.mark_post(p.post.post_id, "triage", "skipped", reason)
+            summary["outcomes"].append({"post_id": p.post.post_id, "stage": "triage",
+                                        "decision": "skipped", "reason": reason})
+        else:
+            triaged.append((p, t))
+
+    # cached posts first: they need no model, so a triage outage below cannot drop them
+    todo: List[PostWithContext] = []
+    for p in fresh:
+        hit = ctx.store.get_triage(p.post.post_id, cache_s) if cache_s > 0 else None
+        if hit is not None:
+            _take(p, Triage(**hit), None)
+        else:
+            todo.append(p)
+    summary["triage_cached"] = len(fresh) - len(todo)
     try:
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            for p, t, err in pool.map(_triage_one, fresh):
-                if ctx.shadow_llm is not None and t is not None:
-                    ctx.shadow_queue.append(("triage", p, t, None, None))
-                if err is not None:
-                    summary["outcomes"].append({"post_id": p.post.post_id, "stage": "triage", "decision": "error",
-                                                "reason": err})
-                elif t.decision != "RESEARCH" or t.p_note_needed < float(gate(ctx, "min_triage_p", 0.45)):
-                    reason = t.skip_reason or f"triage_p:{t.p_note_needed:.2f}"
-                    ctx.store.mark_post(p.post.post_id, "triage", "skipped", reason)
-                    summary["outcomes"].append({"post_id": p.post.post_id, "stage": "triage",
-                                                "decision": "skipped", "reason": reason})
-                else:
-                    triaged.append((p, t))
-    except (BudgetExceeded, QuotaExhausted) as e:
+            for p, t, err in pool.map(_triage_one, todo):
+                _take(p, t, err)
+    except BudgetExceeded as e:
         summary["stopped"] = f"budget/quota: {e}"
+    except QuotaExhausted as e:
+        # 2026-12-15: no model left for triage. Posts triaged before that (cached, or earlier in this run) still go
+        # to research: the draft and verify models may have quota left (Qwen no longer triages).
+        summary["triage_stopped"] = f"budget/quota: {e}"[:600]
+        if not triaged:
+            summary["stopped"] = summary["triage_stopped"]
 
     # Stage 2: research the most promising (and freshest) posts first, in small parallel batches,
     # until there are enough candidates to fill the quota.

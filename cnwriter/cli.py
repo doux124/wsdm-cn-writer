@@ -80,7 +80,8 @@ def cmd_run(args) -> int:
                 continue
             providers.append(ChatLLM(prof, cfg.get("llm", {}), budget, store, name=name))
         llm = MultiLLM(providers, stage_order=cfg.get_path(f"chain_stage_order.{cfg.profile_name}", None),
-                       vision_first=cfg.get_path(f"chain_vision_first.{cfg.profile_name}", None))
+                       vision_first=cfg.get_path(f"chain_vision_first.{cfg.profile_name}", None),
+                       stage_skip=cfg.get_path(f"chain_stage_skip.{cfg.profile_name}", None))
         search_cfg = dict(cfg.get("search", {}))
         if test_mode and search_cfg.get("quotas_test"):
             search_cfg["quotas"] = search_cfg["quotas_test"]  # larger daily rations until admission
@@ -98,7 +99,8 @@ def cmd_run(args) -> int:
               for n in names if os.getenv(cfg.get("profiles", {})[n].get("api_key_env", ""))]
         if sp:
             ctx.shadow_llm = MultiLLM(sp, stage_order=cfg.get_path(f"chain_stage_order.{shadow_name}", None),
-                                      vision_first=cfg.get_path(f"chain_vision_first.{shadow_name}", None))
+                                      vision_first=cfg.get_path(f"chain_vision_first.{shadow_name}", None),
+                                      stage_skip=cfg.get_path(f"chain_stage_skip.{shadow_name}", None))
     ex_path = ROOT / "cnwriter" / "exemplars.json"
     if ex_path.exists():
         ctx.exemplars = json.loads(ex_path.read_text())[:3]

@@ -579,3 +579,53 @@ def test_pending_status_note_and_same_site_links(fixtures_dir, llm_responses):
     # the eclipse page cited twice under two ids: one link in the note
     out = run("Totality will last about 82 minutes, not three days.", source_ids=(1, 1))
     assert out["decision"] == "dry_run" and out["text"].count("https://") == 1
+
+
+def test_multillm_stage_skip_keeps_a_provider_out_of_a_stage():
+    from cnwriter.llm import MultiLLM
+
+    class P:
+        def __init__(self, name):
+            self.name, self.usage_log, self.vision = name, [], False
+
+        def complete_json(self, stage, system, user, image_urls=None):
+            return {"by": self.name}
+
+    m = MultiLLM([P("qwen"), P("gptoss")], stage_order={"triage": ["gptoss", "qwen"]},
+                 stage_skip={"triage": ["qwen"]})
+    assert [p.name for p in m._ordered("triage")] == ["gptoss"]
+    assert m.complete_json("draft", "", "")["by"] == "qwen"          # other stages unaffected
+
+
+def test_triage_is_cached_between_runs(fixtures_dir, llm_responses):
+    ctx = make_ctx(fixtures_dir, llm_responses)
+    run_once(ctx)
+    n1 = sum(1 for c in ctx.llm.calls if c["stage"] == "triage")
+    assert n1 > 0
+    # forget every decision, as if each post had been deferred: the second run must not triage again
+    ctx.store.conn.execute("DELETE FROM posts")
+    ctx.store.conn.execute("DELETE FROM notes")
+    s2 = run_once(ctx)
+    assert sum(1 for c in ctx.llm.calls if c["stage"] == "triage") == n1
+    assert s2["triage_cached"] > 0
+
+
+def test_research_continues_when_triage_runs_out(fixtures_dir, llm_responses):
+    from cnwriter.budget import QuotaExhausted
+    ctx = make_ctx(fixtures_dir, llm_responses)
+    run_once(ctx)                                     # fills the triage cache
+    ctx.store.conn.execute("DELETE FROM posts")
+    ctx.store.conn.execute("DELETE FROM notes")
+    ctx.store.conn.execute("DELETE FROM triage_cache WHERE rowid = (SELECT MIN(rowid) FROM triage_cache)")
+    inner = ctx.llm.complete_json
+
+    def no_triage(stage, system, user, image_urls=None):
+        if stage == "triage":
+            raise QuotaExhausted("all LLM providers unavailable: test")
+        return inner(stage, system, user, image_urls)
+
+    ctx.llm.complete_json = no_triage
+    s = run_once(ctx)
+    assert s.get("triage_stopped", "").startswith("budget/quota")
+    assert not s.get("stopped")
+    assert any(o.get("stage") in ("research", "gate", "submit") for o in s["outcomes"]) or s["candidates"] > 0

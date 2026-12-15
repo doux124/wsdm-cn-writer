@@ -287,7 +287,8 @@ class MultiLLM:
 
     def __init__(self, providers: List[Any], trip_after: int = 2, cooldown_s: float = 900.0,
                  stage_order: Optional[Dict[str, List[str]]] = None,
-                 vision_first: Optional[Dict[str, List[str]]] = None):
+                 vision_first: Optional[Dict[str, List[str]]] = None,
+                 stage_skip: Optional[Dict[str, List[str]]] = None):
         if not providers:
             raise RuntimeError("no LLM providers configured (missing API keys?)")
         self.providers = providers
@@ -299,6 +300,10 @@ class MultiLLM:
         # Shadow 4-10 Dec: of 6 notes Grok wrote and the no-vision Qwen draft missed, 4 were on image/video
         # posts (e.g. "these images are AI-generated" per Snopes: Qwen could not tie the source to the media).
         self.vision_first = {k: list(v or []) for k, v in (vision_first or {}).items()}
+        # 2026-12-15: {stage: [provider names]} never used for that stage. On 14 Dec AI Studio Gemma answered 503 from
+        # 13:47 UTC, triage fell over to Groq and used up Qwen's 190K tokens, and every run stopped for 10 h. Qwen is
+        # the first drafter for text posts and the first verifier, so triage must not spend its tokens.
+        self.stage_skip = {k: set(v or []) for k, v in (stage_skip or {}).items()}
         # circuit breaker: a provider that fails `trip_after` times in a row is skipped for `cooldown_s`
         self.trip_after = trip_after
         self.cooldown_s = cooldown_s
@@ -315,7 +320,8 @@ class MultiLLM:
         first = [n for n in self.vision_first.get(stage, [])] if has_images else []
         first = [n for n in first if any(getattr(p, "name", None) == n and getattr(p, "vision", False)
                                          for p in self.providers)]
-        return sorted(self.providers, key=lambda p: (first.index(p.name) if getattr(p, "name", None) in first
+        skip = self.stage_skip.get(stage, set())
+        return sorted([p for p in self.providers if getattr(p, "name", None) not in skip], key=lambda p: (first.index(p.name) if getattr(p, "name", None) in first
                                                      else len(first),
                                                      rank.get(getattr(p, "name", "?"), len(want)),
                                                      self.providers.index(p)))
