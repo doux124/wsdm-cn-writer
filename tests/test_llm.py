@@ -98,3 +98,25 @@ def test_no_vision_provider_is_told_it_cannot_see_the_media(monkeypatch):
     out = seeing.complete_json("draft", "s", "u", ["https://pbs.twimg.com/media/a.jpg"])
     parts = sent[-1][-1]["content"]
     assert out[SAW_IMAGES_KEY] is True and any(p.get("type") == "image_url" for p in parts)
+
+
+def test_tpm_counts_output_only_where_the_provider_does(monkeypatch):
+    from cnwriter.llm import ChatLLM
+
+    seen = []
+
+    class R:
+        status_code = 200
+
+        def json(self):
+            return {"choices": [{"message": {"content": "{\"ok\": 1}"}}], "usage": {}}
+
+    for counts, want_out in ((True, 500), (False, 0)):
+        llm = ChatLLM({"base_url": "https://example.invalid", "models": {"triage": "m"}, "billing": "free",
+                       "limits": {"tpm": 100000, "tpm_counts_output": counts}, "max_output_tokens": {"triage": 500}},
+                      {}, api_key="k", name="t")
+        monkeypatch.setattr(llm.limiter, "acquire", lambda n: seen.append(n))
+        monkeypatch.setattr(llm.session, "post", lambda *a, **k: R())
+        llm.complete_json("triage", "sys", "user")
+        est = llm._est_tokens(llm._messages("sys", "user", None))
+        assert seen[-1] == est + want_out

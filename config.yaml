@@ -65,7 +65,7 @@ profiles:
     retries: 2                  # free tier often returns 503 "high demand" ("usually temporary"); circuit after 2 fails
     timeout_s: 150
     backoff_s: 15
-    limits: {rpm: 25, tpm: 13000, rpd: 1400, max_wait_s: 150}
+    limits: {rpm: 25, tpm: 13000, rpd: 1400, max_wait_s: 150, tpm_counts_output: false}   # Gemini TPM = input only
   gemini_gemma26:               # same API, separate per-model quota; 25.2B total / 3.8B active MoE
     base_url: https://generativelanguage.googleapis.com/v1beta/openai
     api_key_env: GEMINI_API_KEY
@@ -80,7 +80,7 @@ profiles:
     retries: 2                  # free tier often returns 503 "high demand" ("usually temporary"); circuit after 2 fails
     timeout_s: 150
     backoff_s: 15
-    limits: {rpm: 25, tpm: 13000, rpd: 1400, max_wait_s: 150}
+    limits: {rpm: 25, tpm: 13000, rpd: 1400, max_wait_s: 150, tpm_counts_output: false}   # Gemini TPM = input only
   openrouter_free_gemma31:      # OpenRouter ":free" variant: 20 RPM, 50 requests/day with $0 purchased
     base_url: https://openrouter.ai/api/v1
     api_key_env: OPENROUTER_API_KEY

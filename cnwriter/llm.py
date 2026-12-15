@@ -174,6 +174,9 @@ class ChatLLM:
         self.budget = budget
         lim = profile.get("limits") or {}
         self.limiter = RateLimiter(lim.get("rpm"), lim.get("tpm"), float(lim.get("max_wait_s", 120)))
+        # 2026-12-15: Groq counts max_tokens against TPM; the Gemini API counts input tokens only (its docs: "Tokens per
+        # minute (input)"). Counting Gemma's 3-4K output caps throttled it to about half its real TPM.
+        self.tpm_counts_output = bool(lim.get("tpm_counts_output", True))
         self.quota = Quota(store, f"llm:{self.name}", {"per_day": int(lim["rpd"])}) if (store and lim.get("rpd")) else None
         self.token_quota = Quota(store, f"llm_tokens:{self.name}", {"per_day": int(lim["tpd"])}) if (store and lim.get("tpd")) else None
         self.session = requests.Session()
@@ -232,7 +235,7 @@ class ChatLLM:
                 self.quota.take(1)  # raises QuotaExhausted -> MultiLLM falls back
             if self.token_quota and self.token_quota.remaining() < est_tokens + max_tokens:
                 raise QuotaExhausted(f"daily token quota exhausted for {self.name}")
-            self.limiter.acquire(est_tokens + max_tokens)
+            self.limiter.acquire(est_tokens + (max_tokens if self.tpm_counts_output else 0))
             est_usd = est_tokens * self.price_in + 3 * max_tokens * self.price_out
             reserved = self.budget.reserve(self.category, est_usd) if (self.budget and est_usd > 0) else 0.0
             actual = 0.0
