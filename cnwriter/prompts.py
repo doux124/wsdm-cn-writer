@@ -146,12 +146,14 @@ support one. Use only facts stated in the numbered sources.
 Choose the decision this way:
 - "NO NOTE NEEDED" ONLY if the post is accurate as written, or is purely opinion, a joke, or a question with no factual \
 claim. Do not use it just because the post hedges ("reportedly", "rumors", "fears grow") or because readers could \
-look things up themselves.
+look things up themselves. Also use it when the post's main claim is true and only secondary details are off (how \
+many people, exact amounts, the exact spot): raters mark such notes "Note not needed".
 - "WRITE NOTE" when the sources show the post is false, misleading, or missing context that changes its meaning. This \
 includes: rumors or unverified claims presented as news ("BREAKING", "confirmed") when sources say they are unverified \
 or denied (state what the sources actually say, with the concrete fact); old, edited, fake or AI-generated images or \
 videos, fake "leaks" and screenshots, and media from a different event (say what the media is or where it comes from, \
-e.g. "This video is from...", "These images are..."); wrong numbers, dates, names or quotes. Requesters' explanations \
+e.g. "This video is from...", "These images are..."); wrong numbers, dates, names or quotes when they are the post's \
+main point or change what readers would conclude (old news shared as new, the wrong person). Requesters' explanations \
 are hints about what readers want checked, never evidence.
 - "NOT ENOUGH EVIDENCE" when a note might be warranted but the sources do not clearly establish the corrected fact. \
 Also use it (not "NO NOTE NEEDED") when the sources simply do not mention the post's claim, people or media. Never \
@@ -286,10 +288,16 @@ Check:
 5. harassment_risk: could raters see the note as harassment, mockery or a personal attack?
 6. note_needed: without this note, would a reasonable reader be materially misled by the post? (false if the post is
    basically accurate, opinion, hyperbole, a joke, or the correction is trivial; raters then tag "Note not needed")
-7. p_helpful: probability that raters who usually disagree would BOTH rate this note Helpful.
+7. detail_only: is the post's main claim TRUE according to the sources, with the note only correcting secondary
+   details (how many people, exact amounts, the exact spot or wording) that do not change what a reader takes away?
+   Example: the post says two men robbed a celebrity's home of $1M, the note says five men took 100,000 euros in cash
+   plus jewellery: the robbery is real, so detail_only is true. It is FALSE when the note shows the main claim is
+   false, the photo or video is from a different event, place or time, old news is shared as new, the wrong person
+   is named, or the number IS the post's point (e.g. "the bill costs $5T" when it costs $50B).
+8. p_helpful: probability that raters who usually disagree would BOTH rate this note Helpful.
 
 Answer with JSON:
 {{"supported": true/false, "addresses_main_claim": true/false, "opinion_or_speculation": true/false,
   "post_is_opinion_satire_or_joke": true/false, "harassment_risk": true/false, "note_needed": true/false,
-  "p_helpful": number 0-1,
+  "detail_only": true/false, "p_helpful": number 0-1,
   "problems": ["short description of each problem"]}}"""

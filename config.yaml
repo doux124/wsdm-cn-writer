@@ -271,6 +271,10 @@ gates:
   # ("not yet approved", "no official announcement", "there is no evidence"). Both Not Helpful notes were of
   # this kind; see textutil.leads_with_pending_status.
   block_pending_status_notes: true
+  # 2026-12-16 (user OK): refuse notes that only correct secondary details (counts, amounts, the exact spot) when the
+  # post's main claim is true, e.g. the Milan robbery "five men, not two" note. Raters tag these "Note not needed".
+  # The verifier's detail_only answer decides; a missing answer does not block.
+  block_detail_only_notes: true
   rewrite_min_claim_opinion: -2.5
   min_final_score: 0.55
   # 2026-12-07 (user OK): refuse a note that ignores a specific problem the requesters named (e.g. "this photo is

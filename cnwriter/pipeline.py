@@ -483,6 +483,7 @@ def verify(ctx: RunContext, p: PostWithContext, body: str, cited: List[Evidence]
         post_is_opinion_satire_or_joke=bool(raw.get("post_is_opinion_satire_or_joke", False)),
         harassment_risk=bool(raw.get("harassment_risk", False)),
         note_needed=bool(raw.get("note_needed", False)),
+        detail_only=_is(raw.get("detail_only"), True),
         p_helpful=_num(raw.get("p_helpful"), 0.0),
         problems=[str(x)[:200] for x in (raw.get("problems") or [])][:5],
     )
@@ -586,6 +587,8 @@ def build_candidate(ctx: RunContext, p: PostWithContext, t: Triage, d: Draft,
         return None, "verify:harassment_risk"
     if not v.note_needed:
         return None, "verify:note_not_needed"  # mining: #1 Not Helpful reason on AI notes
+    if v.detail_only and gate(ctx, "block_detail_only_notes", True):
+        return None, "verify:detail_only"  # 2026-12-16 (user OK): true post, note fixes only side details
     if v.p_helpful < float(gate(ctx, "min_verifier_p", 0.6)):
         return None, f"verify:low_p:{v.p_helpful:.2f}"
     # 2026-12-07 (user OK): the note must answer what the requesters flagged, unless it corrects the post's own main
@@ -675,6 +678,7 @@ def rewrite_for_claim_opinion(ctx: RunContext, p: PostWithContext, t: Triage, bo
     v = verify(ctx, p, new, cited)
     if not (v.supported and v.addresses_main_claim and not v.opinion_or_speculation and not v.harassment_risk
             and not v.post_is_opinion_satire_or_joke and v.note_needed
+            and not (v.detail_only and gate(ctx, "block_detail_only_notes", True))
             and v.p_helpful >= float(gate(ctx, "min_verifier_p", 0.6))):
         return None
     if gate(ctx, "require_addresses_requests", True) and prompts.request_texts(p) \

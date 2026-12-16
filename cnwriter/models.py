@@ -122,6 +122,7 @@ class Verification(BaseModel):
     post_is_opinion_satire_or_joke: bool = False
     harassment_risk: bool = False
     note_needed: bool = False
+    detail_only: bool = False  # post's main claim true, note corrects only secondary details (2026-12-16)
     p_helpful: float = 0.0
     problems: List[str] = Field(default_factory=list)
 

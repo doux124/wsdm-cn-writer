@@ -124,6 +124,22 @@ def test_verifier_note_not_needed_blocks(fixtures_dir, llm_responses):
     assert any(o.get("reason") == "verify:note_not_needed" for o in s["outcomes"])
 
 
+
+def test_verifier_detail_only_blocks_unless_gate_off(fixtures_dir, llm_responses):
+    # 2026-12-16 (user OK): a true post whose note only fixes side details (Milan robbery "five men, not two")
+    import copy
+    resp = copy.deepcopy(llm_responses)
+    resp["1993456789012345601"]["verify"]["detail_only"] = True
+    s = run_once(make_ctx(fixtures_dir, resp))
+    assert s["submitted"] == 0
+    assert any(o.get("reason") == "verify:detail_only" for o in s["outcomes"])
+    s = run_once(make_ctx(fixtures_dir, copy.deepcopy(resp), overrides={"gates": {"block_detail_only_notes": False}}))
+    assert not any(o.get("reason") == "verify:detail_only" for o in s["outcomes"])
+    # a verifier that leaves the field out (or answers a non-boolean) never blocks
+    resp["1993456789012345601"]["verify"]["detail_only"] = "maybe"
+    s = run_once(make_ctx(fixtures_dir, resp))
+    assert not any(o.get("reason") == "verify:detail_only" for o in s["outcomes"])
+
 class _NoMeteredLeft:
     """Fixture search whose free sources return nothing and whose metered ration is used up."""
 
