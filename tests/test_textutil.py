@@ -85,10 +85,14 @@ def test_leads_with_pending_status():
     assert f("No official announcement states that fans will be ejected. The tour page contains no such rule.")
     assert f("There is no evidence that the mayor resigned. He spoke at a council meeting on 3 Dec.")
     assert f("公式発表はなく、まだ確認されていない。")
+    # 2026-12-16: "no X has been released" (the JEPA note) is the same kind of claim
+    assert f("As of December 14, 2026, no code or model weights have been released for the claimed JEPA solution.")
+    assert f("No date has been officially announced for the album.")
     # a concrete fact first passes, even with an absence statement later
     assert not f("These images are AI-generated. Taylor Swift and Travis Kelce have not announced a pregnancy.")
     assert not f("Titanium dioxide (E171) was banned in the EU from August 7, 2022, not 2028.")
     assert not f("The video shows a campus debate, not a shooting. The claim that he was killed is false.")
+    assert not f("The images show a 2019 protest in Paris; no one was arrested at the event.")
     assert not f("")
 
 

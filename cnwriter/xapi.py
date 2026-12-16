@@ -92,8 +92,16 @@ class XClient:
     def _request(self, method: str, path: str, params: Optional[Dict[str, Any]] = None,
                  body: Optional[Dict[str, Any]] = None, retries: int = 2) -> Dict[str, Any]:
         for attempt in range(retries + 1):
-            resp = self.session.request(method, API + path, params=params, json=body, auth=self.auth,
-                                        timeout=self.timeout_s)
+            try:
+                resp = self.session.request(method, API + path, params=params, json=body, auth=self.auth,
+                                            timeout=self.timeout_s)
+            except (requests.exceptions.Timeout, requests.exceptions.ConnectionError):
+                # 2026-12-16: evaluate_note read timeouts (7 in a week) threw away finished drafts. Calls that
+                # create notes pass retries=0, so a timeout there is never resent (it could post a duplicate).
+                if attempt < retries:
+                    time.sleep(2 * (attempt + 1))
+                    continue
+                raise
             if resp.status_code in (500, 502, 503, 504) and attempt < retries:
                 time.sleep(2 * (attempt + 1))
                 continue

@@ -108,3 +108,37 @@ def test_post_ai_note_cap_is_not_our_writing_limit(client):
     with pytest.raises(XApiError) as ei:
         client.create_note("1", "t https://a.example.com", [MisleadingTag.other], True)
     assert ei.value.is_post_note_limit and not ei.value.is_writing_limit
+
+
+class FlakyAdapter(FakeAdapter):
+    """Times out on the first `fail` sends, then answers from routes."""
+
+    def __init__(self, routes, fail=1):
+        super().__init__(routes)
+        self.fail = fail
+
+    def send(self, request, **kwargs):
+        if self.fail > 0:
+            self.fail -= 1
+            self.sent.append(request)
+            import requests
+            raise requests.exceptions.ReadTimeout("Read timed out. (read timeout=30)")
+        return super().send(request, **kwargs)
+
+
+def test_evaluate_note_retries_a_read_timeout(client, monkeypatch):
+    monkeypatch.setattr("cnwriter.xapi.time.sleep", lambda s: None)
+    ad = FlakyAdapter({("POST", "/2/notes/evaluate"): (200, {"data": {"claim_opinion_score": 0.42}})}, fail=1)
+    client.session.mount("https://", ad)
+    assert client.evaluate_note("1", "text") == pytest.approx(0.42)
+    assert len(ad.sent) == 2
+
+
+def test_create_note_never_resends_after_a_timeout(client, monkeypatch):
+    import requests
+    monkeypatch.setattr("cnwriter.xapi.time.sleep", lambda s: None)
+    ad = FlakyAdapter({("POST", "/2/notes"): (200, {"data": {"id": "9"}})}, fail=1)
+    client.session.mount("https://", ad)
+    with pytest.raises(requests.exceptions.ReadTimeout):
+        client.create_note("1", "text", [MisleadingTag.factual_error], test_mode=False)
+    assert len(ad.sent) == 1

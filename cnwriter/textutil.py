@@ -247,6 +247,8 @@ _PENDING_STATUS = re.compile(r"""(?ix)
   | \b(?:hasn't|haven't|hadn't|wasn't|weren't|isn't|aren't)\s+(?:yet\s+)?(?:been\s+)?(?:officially\s+)?
       (?:confirmed|announced|approved|finali[sz]ed|completed|signed|released|verified)\b
   | \bno\s+(?:official|credible|reliable|public)\s+(?:confirmation|announcement|statement|reports?|sources?|evidence|records?)\b
+  | \bno\s+(?:\w+\s+){0,6}?(?:has|have|had)\s+(?:yet\s+)?been\s+(?:officially\s+|publicly\s+)?
+      (?:confirmed|announced|approved|finali[sz]ed|completed|signed|released|verified|published|made\s+public)\b
   | \bno\s+confirmation\b | \bunconfirmed\b
   | \bthere\s+(?:is|are|was|were|has\s+been)\s+no\s+(?:evidence|records?|reports?|official|confirmation|indication)\b
   | \bainda\s+n[ãa]o\b | \bn[ãa]o\s+h[áa]\s+confirma[çc][ãa]o\b | \bsem\s+confirma[çc][ãa]o\b
