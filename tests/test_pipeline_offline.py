@@ -665,3 +665,33 @@ def test_homepage_only_sources_are_refused(fixtures_dir, llm_responses, monkeypa
                                                             "gates": {"drop_homepage_sources": False}})
     out = [o for o in run_once(ctx)["outcomes"] if o["post_id"] == pid][-1]
     assert out["decision"] == "dry_run"
+
+
+def test_live_quota_counts_the_last_24_hours(fixtures_dir, llm_responses):
+    # 2026-12-16: X's writing limit is a rolling 24 h; the UTC day let the writer draft notes X then refused
+    import time
+    from datetime import datetime, timezone
+    from cnwriter.pipeline import remaining_quota
+    ctx = make_ctx(fixtures_dir, llm_responses, dry_run=False,
+                   overrides={"limits": {"writer_daily_limit": 2, "per_run_note_cap": 5}})
+    ctx.test_mode = False
+    now = time.time()
+    for i, age_h in enumerate((30, 23, 1)):
+        ctx.store.add_note(f"p{i}", f"n{i}", "x", False, False)
+        ctx.store.conn.execute("UPDATE notes SET ts=?, day='2000-01-01' WHERE note_id=?", (now - age_h * 3600, f"n{i}"))
+    info = {}
+    assert remaining_quota(ctx, info) == 0          # 2 notes in the last 24 h, none of them on today's UTC day
+    assert info["notes_in_window"] == 2
+    assert info["next_slot_utc"] == datetime.fromtimestamp(now + 3600, timezone.utc).strftime("%Y-%m-%dT%H:%M")
+    ctx.cfg["limits"]["writer_daily_limit"] = 3
+    assert remaining_quota(ctx) == 1
+
+
+def test_capped_run_still_logs(fixtures_dir, llm_responses):
+    import json
+    from pathlib import Path
+    ctx = make_ctx(fixtures_dir, llm_responses, dry_run=False, overrides={"limits": {"test_mode_daily_cap": 0}})
+    s = run_once(ctx)
+    assert s["stopped"] == "daily note cap reached"
+    logs = list(Path(ctx.cfg["paths"]["log_dir"]).glob("run-*.jsonl"))
+    assert logs and json.loads(logs[0].read_text().splitlines()[-1])["stopped"] == "daily note cap reached"

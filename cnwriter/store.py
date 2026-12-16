@@ -15,7 +15,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS spend (
@@ -222,6 +222,13 @@ class Store:
             q += " AND dry_run=0"
         with self._lock:
             return int(self.conn.execute(q, args).fetchone()[0])
+
+    def note_times_since(self, since_ts: float, test_mode: bool) -> List[float]:
+        """Times of real (not dry-run) notes since since_ts, oldest first."""
+        with self._lock:
+            rows = self.conn.execute("SELECT ts FROM notes WHERE ts >= ? AND test_mode=? AND dry_run=0 ORDER BY ts",
+                                     (since_ts, int(test_mode))).fetchall()
+        return [float(r[0]) for r in rows]
 
     def close(self) -> None:
         with self._lock:

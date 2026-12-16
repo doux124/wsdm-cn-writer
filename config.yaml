@@ -289,6 +289,8 @@ gates:
 limits:
   competition_daily_cap: 65     # hard contest cap (UTC day)
   writer_daily_limit: 10        # X's WL for a new writer; raise as X's limit grows (or auto from errors)
+  # 2026-12-16: X counts the writing limit over the last 24 h, not the UTC day (live only; test mode keeps the day)
+  writer_limit_window_h: 24
   test_mode_daily_cap: 60       # test notes per day (admission uses the 50 most recent)
   per_run_note_cap_test: 10     # test notes per run
   per_run_note_cap: 3           # 2026-12-12: 2 -> 3 (aim 10/day); 2026-11-29: X allowed 5/day, so spread them (was 5)

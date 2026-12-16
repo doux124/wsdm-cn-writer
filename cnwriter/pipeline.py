@@ -57,22 +57,32 @@ class RunContext:
 
 # ---- quota ----------------------------------------------------------------------------------------
 
-def notes_written_today_api(ctx: RunContext) -> Optional[int]:
-    """Authoritative count of today's (UTC) notes from the API, using the note ID's snowflake time."""
+def notes_written_since_api(ctx: RunContext, start_s: float) -> Optional[List[float]]:
+    """Authoritative times (s) of our notes since start_s from the API, using the note ID's snowflake time."""
     try:
         notes = ctx.x.notes_written(test_mode=ctx.test_mode, max_notes=100)
     except Exception as e:  # noqa: BLE001 - quota check must never crash the run
         log.warning("notes_written failed: %s", e)
         return None
-    start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000
-    n = 0
+    out = []
     for note in notes:
         try:
-            if snowflake_ms(note["id"]) >= start:
-                n += 1
+            t = snowflake_ms(note["id"]) / 1000
         except (KeyError, ValueError, TypeError):
             continue
-    return n
+        if t >= start_s:
+            out.append(t)
+    return sorted(out)
+
+
+def _window_start(ctx: RunContext) -> float:
+    """Live: X's writing limit counts the last 24 h, not the UTC day. 2026-12-16 01:04 UTC: the first note of the
+    UTC day went through, the next got 403 "reached your daily limit": the 24 h before held 10 notes.
+    Test mode keeps the UTC day."""
+    now = time.time()
+    if ctx.test_mode:
+        return datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    return now - float(ctx.cfg.get_path("limits.writer_limit_window_h", 24)) * 3600
 
 
 def already_noted_post_ids(ctx: RunContext) -> set:
@@ -83,13 +93,21 @@ def already_noted_post_ids(ctx: RunContext) -> set:
     return {str((n.get("info") or {}).get("post_id")) for n in notes if (n.get("info") or {}).get("post_id")}
 
 
-def remaining_quota(ctx: RunContext) -> int:
+def remaining_quota(ctx: RunContext, info: Optional[Dict[str, Any]] = None) -> int:
     lim = ctx.cfg.get_path
     daily = int(lim("limits.test_mode_daily_cap", 60)) if ctx.test_mode else min(
         int(lim("limits.competition_daily_cap", 65)), int(lim("limits.writer_daily_limit", 10)))
-    used_local = ctx.store.notes_today(ctx.test_mode, include_dry_run=False)
-    used_api = None if ctx.dry_run else notes_written_today_api(ctx)
-    used = max(used_local, used_api or 0)
+    start = _window_start(ctx)
+    times_local = ctx.store.note_times_since(start, ctx.test_mode)
+    times_api = None if ctx.dry_run else notes_written_since_api(ctx, start)
+    times = times_api if (times_api is not None and len(times_api) >= len(times_local)) else times_local
+    used = len(times)
+    if info is not None:
+        info["notes_in_window"] = used
+        if used >= daily and times and not ctx.test_mode:
+            # the slot that frees first: the (used - daily + 1)-th oldest note leaves the window
+            free_at = times[used - daily] + float(lim("limits.writer_limit_window_h", 24)) * 3600
+            info["next_slot_utc"] = datetime.fromtimestamp(free_at, timezone.utc).strftime("%Y-%m-%dT%H:%M")
     per_run = lim("limits.per_run_note_cap_test", None) if ctx.test_mode else None
     return max(0, min(daily - used, int(per_run or lim("limits.per_run_note_cap", 5))))
 
@@ -755,10 +773,12 @@ def run_once(ctx: RunContext, max_posts: Optional[int] = None) -> Dict[str, Any]
     t0 = time.time()
     summary: Dict[str, Any] = {"run_id": ctx.run_id, "test_mode": ctx.test_mode, "dry_run": ctx.dry_run,
                                "profile": ctx.cfg.profile_name, "outcomes": []}
-    quota = remaining_quota(ctx)
+    quota = remaining_quota(ctx, summary)
     summary["quota_at_start"] = quota
     if quota <= 0:
         summary["stopped"] = "daily note cap reached"
+        summary["seconds"] = round(time.time() - t0, 1)
+        _write_log(ctx, summary)  # 2026-12-16: capped runs left no log line, which hid why the night was quiet
         return summary
 
     posts = fetch_feed(ctx)
