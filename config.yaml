@@ -275,6 +275,13 @@ gates:
   # post's main claim is true, e.g. the Milan robbery "five men, not two" note. Raters tag these "Note not needed".
   # The verifier's detail_only answer decides; a missing answer does not block.
   block_detail_only_notes: true
+  # 2026-12-18: on these topics a note is refused unless its main point (the verifier's note_kind) is the media's
+  # origin or a fabricated quote/statement/hoax. Our entertainment + sports notes: 3 of 13 corrections, status and
+  # context notes rated Not Helpful (Vasco, Netflix, Avengers runtime), 0 of 10 provenance notes. Mining: fandom
+  # Not Helpful share 6.3% vs 3.4%, transfers CRH halved. A missing note_kind blocks on these topics.
+  fan_topics_provenance_only: true
+  fan_topics: [entertainment, sports]
+  fan_topic_kinds: [provenance, fabricated]
   rewrite_min_claim_opinion: -2.5
   min_final_score: 0.55
   # 2026-12-07 (user OK): refuse a note that ignores a specific problem the requesters named (e.g. "this photo is
@@ -292,7 +299,9 @@ gates:
 
 limits:
   competition_daily_cap: 65     # hard contest cap (UTC day)
-  writer_daily_limit: 10        # X's WL for a new writer; raise as X's limit grows (or auto from errors)
+  # 2026-12-18: 10 -> 5. X cuts the limit to 5 a day when 3 of the last 5 rated notes are Not Helpful; ours are 4 of 5
+  # (Massie, Vasco, Netflix, Avengers; the CBP note is Helpful). Back to 10 once 2 more notes are rated Helpful.
+  writer_daily_limit: 5         # X's WL for a new writer; raise as X's limit grows (or auto from errors)
   # 2026-12-16: X counts the writing limit over the last 24 h, not the UTC day (live only; test mode keeps the day)
   writer_limit_window_h: 24
   test_mode_daily_cap: 60       # test notes per day (admission uses the 50 most recent)

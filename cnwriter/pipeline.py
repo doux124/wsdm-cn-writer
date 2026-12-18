@@ -484,9 +484,34 @@ def verify(ctx: RunContext, p: PostWithContext, body: str, cited: List[Evidence]
         harassment_risk=bool(raw.get("harassment_risk", False)),
         note_needed=bool(raw.get("note_needed", False)),
         detail_only=_is(raw.get("detail_only"), True),
+        note_kind=_note_kind(raw.get("note_kind")),
         p_helpful=_num(raw.get("p_helpful"), 0.0),
         problems=[str(x)[:200] for x in (raw.get("problems") or [])][:5],
     )
+
+
+NOTE_KINDS = ("provenance", "fabricated", "correction", "status", "context")
+
+
+def _note_kind(v: Any) -> str:
+    k = str(v or "").strip().lower()
+    return k if k in NOTE_KINDS else ""
+
+
+def fan_topic_block(ctx: RunContext, t: Triage, v: Verification) -> Optional[str]:
+    """Refusal reason for a note on a fan topic (gates.fan_topics) whose main point is not one of
+    gates.fan_topic_kinds, else None. A missing or unknown note_kind blocks on these topics.
+
+    2026-12-18: 3 of our 4 Not Helpful notes were on entertainment or sports posts (Vasco loan status, Netflix "300
+    titles" counter-example, Avengers runtime "2.5 h, not 3h45"), and 0 of 10 provenance notes on those topics were.
+    """
+    if not gate(ctx, "fan_topics_provenance_only", True):
+        return None
+    if t.topic not in (gate(ctx, "fan_topics", []) or []):
+        return None
+    if v.note_kind in (gate(ctx, "fan_topic_kinds", ["provenance", "fabricated"]) or []):
+        return None
+    return f"verify:fan_topic:{t.topic}:{v.note_kind or 'unknown'}"
 
 
 def _is(v: Any, want: bool) -> bool:
@@ -589,6 +614,9 @@ def build_candidate(ctx: RunContext, p: PostWithContext, t: Triage, d: Draft,
         return None, "verify:note_not_needed"  # mining: #1 Not Helpful reason on AI notes
     if v.detail_only and gate(ctx, "block_detail_only_notes", True):
         return None, "verify:detail_only"  # 2026-12-16 (user OK): true post, note fixes only side details
+    fan = fan_topic_block(ctx, t, v)
+    if fan is not None:
+        return None, fan
     if v.p_helpful < float(gate(ctx, "min_verifier_p", 0.6)):
         return None, f"verify:low_p:{v.p_helpful:.2f}"
     # 2026-12-07 (user OK): the note must answer what the requesters flagged, unless it corrects the post's own main
@@ -679,6 +707,7 @@ def rewrite_for_claim_opinion(ctx: RunContext, p: PostWithContext, t: Triage, bo
     if not (v.supported and v.addresses_main_claim and not v.opinion_or_speculation and not v.harassment_risk
             and not v.post_is_opinion_satire_or_joke and v.note_needed
             and not (v.detail_only and gate(ctx, "block_detail_only_notes", True))
+            and fan_topic_block(ctx, t, v) is None
             and v.p_helpful >= float(gate(ctx, "min_verifier_p", 0.6))):
         return None
     if gate(ctx, "require_addresses_requests", True) and prompts.request_texts(p) \

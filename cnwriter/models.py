@@ -123,6 +123,7 @@ class Verification(BaseModel):
     harassment_risk: bool = False
     note_needed: bool = False
     detail_only: bool = False  # post's main claim true, note corrects only secondary details (2026-12-16)
+    note_kind: str = ""  # provenance | fabricated | correction | status | context; "" when missing (2026-12-18)
     p_helpful: float = 0.0
     problems: List[str] = Field(default_factory=list)
 

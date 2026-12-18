@@ -294,10 +294,15 @@ Check:
    plus jewellery: the robbery is real, so detail_only is true. It is FALSE when the note shows the main claim is
    false, the photo or video is from a different event, place or time, old news is shared as new, the wrong person
    is named, or the number IS the post's point (e.g. "the bill costs $5T" when it costs $50B).
-8. p_helpful: probability that raters who usually disagree would BOTH rate this note Helpful.
+8. note_kind: the note's main point, one of
+   "provenance" (the post's photo, video or screenshot is AI-made, edited, staged, or from a different time, place or
+   event, or shows someone else), "fabricated" (a quote, statement, document, account or death report in the post is
+   made up or a hoax), "correction" (corrects another factual claim), "status" (says what has or has not happened,
+   been announced or been confirmed yet), "context" (adds background or a counter-example to the post's view).
+9. p_helpful: probability that raters who usually disagree would BOTH rate this note Helpful.
 
 Answer with JSON:
 {{"supported": true/false, "addresses_main_claim": true/false, "opinion_or_speculation": true/false,
   "post_is_opinion_satire_or_joke": true/false, "harassment_risk": true/false, "note_needed": true/false,
-  "detail_only": true/false, "p_helpful": number 0-1,
+  "detail_only": true/false, "note_kind": "provenance|fabricated|correction|status|context", "p_helpful": number 0-1,
   "problems": ["short description of each problem"]}}"""

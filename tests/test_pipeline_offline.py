@@ -140,6 +140,32 @@ def test_verifier_detail_only_blocks_unless_gate_off(fixtures_dir, llm_responses
     s = run_once(make_ctx(fixtures_dir, resp))
     assert not any(o.get("reason") == "verify:detail_only" for o in s["outcomes"])
 
+def test_fan_topics_need_a_provenance_note(fixtures_dir, llm_responses):
+    # 2026-12-18: on entertainment/sports posts only provenance or fabricated-content notes pass
+    import copy
+    resp = copy.deepcopy(llm_responses)
+    resp["1993456789012345601"]["triage"]["topic"] = "entertainment"
+    resp["1993456789012345601"]["verify"]["note_kind"] = "correction"
+    s = run_once(make_ctx(fixtures_dir, resp))
+    assert any(o.get("reason") == "verify:fan_topic:entertainment:correction" for o in s["outcomes"])
+    # a missing kind blocks on a fan topic
+    del resp["1993456789012345601"]["verify"]["note_kind"]
+    s = run_once(make_ctx(fixtures_dir, copy.deepcopy(resp)))
+    assert any(o.get("reason") == "verify:fan_topic:entertainment:unknown" for o in s["outcomes"])
+    # provenance passes
+    resp["1993456789012345601"]["verify"]["note_kind"] = "provenance"
+    s = run_once(make_ctx(fixtures_dir, copy.deepcopy(resp)))
+    assert not any(str(o.get("reason", "")).startswith("verify:fan_topic") for o in s["outcomes"])
+    # other topics are unaffected, and the gate can be switched off
+    resp["1993456789012345601"]["verify"]["note_kind"] = "status"
+    resp["1993456789012345601"]["triage"]["topic"] = "science"
+    s = run_once(make_ctx(fixtures_dir, copy.deepcopy(resp)))
+    assert not any(str(o.get("reason", "")).startswith("verify:fan_topic") for o in s["outcomes"])
+    resp["1993456789012345601"]["triage"]["topic"] = "sports"
+    s = run_once(make_ctx(fixtures_dir, copy.deepcopy(resp), overrides={"gates": {"fan_topics_provenance_only": False}}))
+    assert not any(str(o.get("reason", "")).startswith("verify:fan_topic") for o in s["outcomes"])
+
+
 class _NoMeteredLeft:
     """Fixture search whose free sources return nothing and whose metered ration is used up."""
 
