@@ -456,9 +456,23 @@ def test_per_chain_metered_bar(fixtures_dir, llm_responses, monkeypatch):
         monkeypatch.setenv("CNW_PROFILE", chain)
         resp = copy.deepcopy(llm_responses)
         resp[pid]["triage"].update(p_note_needed=0.72, topic="other")
-        ctx = make_ctx(fixtures_dir, resp, overrides={"search": {"min_triage_p_for_metered": 0.70}})
+        ctx = make_ctx(fixtures_dir, resp, overrides={"search": {"min_triage_p_for_metered": 0.70,
+                                                                 "min_triage_p_for_metered_by_chain": {"free_bonus": 0.80}}})
         out = [o for o in run_once(ctx)["outcomes"] if o["post_id"] == pid][0]
         assert out["reason"].startswith("low_p_thin_free_evidence") is skipped, (chain, out["reason"])
+
+
+def test_fan_topics_keep_higher_metered_bar_on_free_bonus(fixtures_dir, llm_responses, monkeypatch):
+    # 2026-12-19: free_bonus floor back to 0.70 for English non-risky posts; fan topics keep 0.80
+    import copy
+    monkeypatch.setenv("CNW_PROFILE", "free_bonus")
+    pid = "1993456789012345604"
+    for topic, skipped in (("other", False), ("science", False), ("entertainment", True), ("sports", True)):
+        resp = copy.deepcopy(llm_responses)
+        resp[pid]["triage"].update(p_note_needed=0.70, topic=topic)
+        ctx = make_ctx(fixtures_dir, resp)
+        out = [o for o in run_once(ctx)["outcomes"] if o["post_id"] == pid][0]
+        assert out["reason"].startswith("low_p_thin_free_evidence") is skipped, (topic, out["reason"])
 
 
 def test_note_must_answer_what_requesters_flagged(fixtures_dir, llm_responses):

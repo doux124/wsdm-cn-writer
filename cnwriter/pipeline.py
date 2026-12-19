@@ -300,6 +300,8 @@ def research(ctx: RunContext, p: PostWithContext, t: Triage) -> tuple[List[Evide
             bar = max(bar, float(by_chain[ctx.cfg.profile_name]))
         if t.topic in (g("gates.risky_topics", []) or []):
             bar = max(bar, float(g("search.min_triage_p_for_metered_risky", bar)))
+        if t.topic in (g("gates.fan_topics", []) or []):  # 2026-12-19: see config
+            bar = max(bar, float(g("search.min_triage_p_for_metered_fan", bar)))
         if lang != "en":  # 2026-12-04: other languages are new in live mode, so they start at the stricter bar
             bar = max(bar, float(g("search.min_triage_p_for_metered_non_en", bar)))
         if t.p_note_needed < bar:

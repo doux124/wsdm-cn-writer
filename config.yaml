@@ -178,7 +178,13 @@ search:
   # 2026-12-07: per-chain floor on the bars above. Shadow logs (4-7 Dec, 180 posts triaged by both chains): the free_bonus
   # triage model (Gemma 4 26B) gives coarse p (0.7/0.8/0.9/1.0) and runs high: 127 posts at p >= 0.70 vs Grok's 85.
   # At 0.80 it passes 113 and misses 9 of Grok's 85; at 0.90 only 38 (misses 52). Applies once the live job runs free_bonus.
-  min_triage_p_for_metered_by_chain: {free_bonus: 0.80}
+  # 2026-12-19: 0.80 -> 0.70. Since the 18 Dec restart every run had 2-3 open X slots, yet 1 note came in 20 h, while
+  # Exa/LangSearch left search unused and 11-14 English non-risky posts a day at p=0.70 were skipped. Risky topics
+  # (0.90), non-English (0.75) and fan topics (0.80, below) keep their bars.
+  min_triage_p_for_metered_by_chain: {free_bonus: 0.70}
+  # 2026-12-19: fan topics (gates.fan_topics) keep 0.80. Most of their p=0.70 posts would end as corrections that the
+  # fan-topic gate refuses, which only spends the scarce free LLM calls.
+  min_triage_p_for_metered_fan: 0.80
   # Live mode: share the day's metered ration over the hourly runs left in the UTC day, so posts that arrive
   # later still get researched (the first live run used the whole 29 Nov ration by 09:00 SGT).
   spread_live: true
